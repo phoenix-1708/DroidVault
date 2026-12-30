@@ -433,6 +433,11 @@ pub fn parse_package_filter(spec: Option<&str>) -> Option<BTreeSet<String>> {
 /// Reports one line per app and a summary, so the caller can show real results
 /// rather than a bare pass/fail for the whole vault.
 ///
+/// The exit status reports only whether the CHECK RAN — a damaged archive is
+/// still `Ok(())` and exit 0, because the verdict is carried in the
+/// `VERIFY_APP`/`VERIFY_DONE` lines and parsed by the app. A caller that tests
+/// only the exit code would read a corrupt vault as healthy.
+///
 /// The optional filter narrows the check to the apps a restore is about to
 /// touch. It exists because the check's cost is the bytes it reads: hashing
 /// every archive in the vault to vouch for eight of them is a full pass over
@@ -531,6 +536,10 @@ pub fn verify_apps(base_path: &str, filter_spec: Option<&str>) -> Result<(), Str
 }
 
 /// CLI entry: `--verify-device <vault path>` — the device-data archives.
+///
+/// Exit status is whether the check ran, not the verdict: corrupt or altered
+/// archives are reported in `VERIFY_DEVICE_ITEM`/`VERIFY_DEVICE_DONE` and this
+/// function still returns `Ok(())`, same as [`verify_apps`].
 ///
 /// These are `.shift` files under `Device/`, not per-app directories, and they
 /// are the only copy of SMS, calls and contacts on the device — so they get the

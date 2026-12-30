@@ -3665,6 +3665,31 @@ class ConventionGuardTest {
      * so the guard is that no call site builds a device archive path out of a
      * literal: it must ask the resolver which file is on disk.
      */
+    /**
+     * The engine's LIVE target list is not ours to delete.
+     *
+     * `MigratorManager` stages the new target file under a temp name and
+     * `mv -f`s it over `/data/local/tmp/droidvault_targets.txt`; the rename
+     * already replaces the file atomically, so a leading `rm -f` of the live
+     * path is unnecessary and contradicts AGENTS.md §7 ("never rm
+     * /data/local/tmp/droidvault_targets.txt" — that path is the engine's
+     * input). This pins the staging command so the `rm` cannot come back.
+     */
+    @Test
+    fun `the live targets file is never removed before it is replaced`() {
+        val src = File(mainSrc, "com/phoenix/droidvault/utils/MigratorManager.kt").readText()
+        // Only the `rm -f` literal itself: a command may go on to mention the
+        // live path in its `mv -f` (which is the correct replacement), and the
+        // rule is about REMOVING it, not naming it.
+        val rm = Regex(""""rm -f[^"]*"""")
+        val bad = rm.findAll(src).map { it.value }.filter { "droidvault_targets" in it }.toList()
+        assertTrue(
+            "The live targets file must be replaced by the rename, never removed " +
+                "first: ${bad.take(2)}",
+            bad.isEmpty()
+        )
+    }
+
     @Test
     fun `a device archive path is resolved, not spelled out`() {
         val offenders = mutableListOf<String>()

@@ -1647,10 +1647,12 @@ object MigratorManager {
             // pre-planted symlink (that directory is shell-writable and had no
             // sticky bit), so root's redirect truncated whatever it pointed at.
             // A root-owned temp plus a same-directory rename removes the
-            // symlink window entirely.
+            // symlink window entirely. The rename REPLACES the live target
+            // file, so there is no need to remove it first — and the engine's
+            // own live target list is not ours to delete (AGENTS.md §7).
             val targetsTmp = "/data/local/tmp/.dv_targets_$$"
             Shell.cmd(
-                "rm -f ${ShellQuote.q(targetsTmp)} /data/local/tmp/droidvault_targets.txt" +
+                "rm -f ${ShellQuote.q(targetsTmp)}" +
                     " && cat ${ShellQuote.q(targetFile.absolutePath)} > ${ShellQuote.q(targetsTmp)}" +
                     " && chmod 600 ${ShellQuote.q(targetsTmp)}" +
                     " && mv -f ${ShellQuote.q(targetsTmp)} /data/local/tmp/droidvault_targets.txt" +

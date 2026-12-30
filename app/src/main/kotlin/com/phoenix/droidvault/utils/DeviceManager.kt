@@ -579,6 +579,7 @@ object DeviceManager {
             return written
         } catch (e: Exception) {
             Log.e("DeviceManager", "Failed to import contacts", e)
+            DroidVaultLogger.w("DeviceData", "contacts could not be written: ${e.javaClass.simpleName}")
             onFailure("contacts could not be written: ${e.message}")
             return written
         }
@@ -600,6 +601,7 @@ object DeviceManager {
             // "this device had no messages", so say nothing and let the run
             // report the item as failed instead.
             Log.e("DeviceManager", "Messages backup skipped: SMS store not readable")
+            DroidVaultLogger.w("DeviceData", "Messages backup skipped: SMS store not readable")
             return "SMS store not readable (root snapshot failed)"
         }
         db.use {
@@ -699,6 +701,7 @@ object DeviceManager {
             // (field-verified in an earlier session). A skipped item the user
             // can retry is strictly better than a corrupted message store.
             Log.e("DeviceManager", "SMS restore refused: SMS store not readable for dedupe")
+            DroidVaultLogger.w("DeviceData", "SMS restore refused: SMS store not readable for dedupe")
             onProgress("Error: cannot read existing Messages, refusing to restore (duplicates).")
             drainArray(reader)
             return "cannot read existing Messages, refusing to restore (duplicates)"
@@ -856,6 +859,7 @@ object DeviceManager {
             return if (failed > 0) "$failed message(s) could not be written" else null
         } catch (e: Exception) {
             Log.e("DeviceManager", "Failed to restore SMS", e)
+            DroidVaultLogger.w("DeviceData", "SMS restore failed: ${e.javaClass.simpleName}")
             onProgress("Error: ${e.message}")
             drainArray(reader)
             return "SMS restore failed: ${e.message}"
@@ -1031,12 +1035,14 @@ object DeviceManager {
                         writeMmsObject(context, cursor, writer, partsDir)
                     } catch (e: Exception) {
                         Log.e("DeviceManager", "Failed to backup MMS object", e)
+                        DroidVaultLogger.w("DeviceData", "MMS object could not be read for backup: ${e.javaClass.simpleName}")
                     }
                 }
                 try {
                     backupBugleRcs(context, writer, partsDir)
                 } catch (e: Exception) {
                     Log.e("DeviceManager", "Failed to backup Bugle RCS", e)
+                    DroidVaultLogger.w("DeviceData", "RCS backup failed: ${e.javaClass.simpleName}")
                 }
                 writer.endArray()
             }
@@ -1141,6 +1147,7 @@ object DeviceManager {
             SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
         } catch (e: Exception) {
             Log.w("DeviceManager", "RCS backup skipped (db open failed)")
+            DroidVaultLogger.w("DeviceData", "RCS backup skipped: Bugle database could not be opened")
             try { dbFile.delete() } catch (_: Exception) {}
             return
         }
@@ -1329,6 +1336,7 @@ object DeviceManager {
             }
         } catch (e: Exception) {
             Log.w("DeviceManager", "MMS dedup pre-load failed: ${e.message}")
+            DroidVaultLogger.w("DeviceData", "MMS dedup pre-load failed (restoring without dedup): ${e.javaClass.simpleName}")
         }
         return seen
     }
@@ -1745,6 +1753,7 @@ object DeviceManager {
             }
         } catch (e: Exception) {
             Log.w("DeviceManager", "call-log dedup pre-load failed: ${e.message}")
+            DroidVaultLogger.w("DeviceData", "call-log dedup pre-load failed (restoring without dedup): ${e.javaClass.simpleName}")
         }
         return seen
     }
@@ -1855,6 +1864,7 @@ object DeviceManager {
             }
         } catch (e: Exception) {
             Log.e("DeviceManager", "Failed to restore call logs", e)
+            DroidVaultLogger.w("DeviceData", "call-log restore failed: ${e.javaClass.simpleName}")
             onProgress("Error: ${e.message}")
             onFailure("call log could not be written: ${e.message}")
         }
