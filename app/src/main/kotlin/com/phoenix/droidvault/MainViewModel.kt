@@ -95,7 +95,6 @@ import kotlin.time.Duration.Companion.milliseconds
 private const val VAULT_CONTENTS_TTL_MS = 30_000L
 
 /** Prefs key holding the ordered ids of the user's Home quick-access row. */
-private const val KEY_HOME_SHORTCUTS = "home_shortcut_ids"
 
 /** Tab index of the Home dashboard — the app always opens here. */
 const val TAB_HOME = 0
@@ -610,74 +609,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     val isFirstRun = MutableStateFlow(prefs.getBoolean("is_first_run", true))
 
-    private val _themeMode = MutableStateFlow(prefs.getInt("theme_mode", 0))
-    val themeMode: StateFlow<Int> = _themeMode.asStateFlow()
+    private val themePrefs = com.phoenix.droidvault.utils.ThemePreferences(prefs)
 
-    fun setTheme(mode: Int) {
-        _themeMode.value = mode
-        prefs.edit { putInt("theme_mode", mode) }
-    }
+    val themeMode: StateFlow<Int> get() = themePrefs.themeMode
+    fun setTheme(mode: Int) = themePrefs.setTheme(mode)
 
-    /**
-     * Dynamic colour is OFF unless the user turns it on.
-     *
-     * The default was `true`, so every install inherited the wallpaper's palette
-     * — including the eight `DvRole` accents, which are contrast-tested against
-     * Droid Vault's own surfaces. On a pastel wallpaper a "success" green drops
-     * below the 4.5:1 body-text ratio, so a state that is supposed to read as
-     * safe can read as a faint smudge, and the app's accent system stops being
-     * one thing. Dynamic colour is a good opt-in and a bad identity: it makes the
-     * same screen a different colour on every device.
-     *
-     * The key was already written by `setDynamicColor`, so existing installs
-     * keep whatever they chose — only a fresh install sees the new default.
-     */
-    private val _dynamicColor = MutableStateFlow(prefs.getBoolean("dynamic_color", false))
-    val dynamicColor: StateFlow<Boolean> = _dynamicColor.asStateFlow()
+    val dynamicColor: StateFlow<Boolean> get() = themePrefs.dynamicColor
+    fun setDynamicColor(enabled: Boolean) = themePrefs.setDynamicColor(enabled)
 
-    fun setDynamicColor(enabled: Boolean) {
-        _dynamicColor.value = enabled
-        prefs.edit { putBoolean("dynamic_color", enabled) }
-    }
-
-    /**
-     * The accent the user chose, or the app's own plum.
-     *
-     * `accent_seed` holds the chosen colour; 0 means "the app's own". The
-     * contrast step is separate, because "I want a different colour" and "I
-     * want it quieter" are two different wishes.
-     */
-    private val _accent = MutableStateFlow(readAccent())
-    val accent: StateFlow<AccentSeed> = _accent.asStateFlow()
-
-    private fun readAccent(): AccentSeed {
-        val argb = prefs.getInt("accent_seed", 0)
-        val contrast = AccentContrast.entries
-            .getOrElse(prefs.getInt("accent_contrast", AccentContrast.STANDARD.ordinal)) {
-                AccentContrast.STANDARD
-            }
-        return if (argb == 0) AccentSeed.Plum.copy(contrast = contrast) else AccentSeed(argb, contrast)
-    }
-
-    /** The user picked a colour. */
-    fun setAccent(argb: Int) {
-        val seed = AccentSeed(argb, _accent.value.contrast)
-        _accent.value = seed
-        prefs.edit { putInt("accent_seed", argb) }
-    }
-
-    /** The user picked a contrast step. */
-    fun setAccentContrast(contrast: AccentContrast) {
-        val seed = _accent.value.copy(contrast = contrast)
-        _accent.value = seed
-        prefs.edit { putInt("accent_contrast", contrast.ordinal) }
-    }
-
-    /** Back to the app's own plum. */
-    fun resetAccent() {
-        _accent.value = AccentSeed.Plum.copy(contrast = _accent.value.contrast)
-        prefs.edit { putInt("accent_seed", 0) }
-    }
+    val accent: StateFlow<AccentSeed> get() = themePrefs.accent
+    fun setAccent(argb: Int) = themePrefs.setAccent(argb)
+    fun setAccentContrast(contrast: AccentContrast) = themePrefs.setAccentContrast(contrast)
+    fun resetAccent() = themePrefs.resetAccent()
 
     // Shell order: Home, Flash, Migrate, Tools, Auto.
     //
@@ -687,14 +630,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // mid-flow, with no indication of where they were. The dashboard is the
     // product's front door and the natural "what now" screen; the persisted
     // preference is retained only so a mid-session restore is still possible.
-    private val _currentTab = MutableStateFlow(TAB_HOME)
-    val currentTab: StateFlow<Int> = _currentTab.asStateFlow()
-
-    fun setTab(index: Int) {
-        val safeIndex = index.coerceIn(0, 4)
-        _currentTab.value = safeIndex
-        prefs.edit { putInt("last_selected_tab_v2", safeIndex) }
-    }
+    private val tabSelection = com.phoenix.droidvault.utils.TabSelection(prefs)
+    val currentTab: StateFlow<Int> get() = tabSelection.currentTab
+    fun setTab(index: Int) = tabSelection.setTab(index)
 
     /**
      * Return to the landing page.
@@ -704,7 +642,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * of, because only [setTab] cleaned the mode up.
      */
     fun goHome() {
-        _currentTab.value = TAB_HOME
+        tabSelection.goHome()
         closeComponentEditor()
         if (_uiState.value.migratorMode != MigratorMode.MENU) {
             _uiState.update { it.copy(migratorMode = MigratorMode.MENU) }
@@ -713,47 +651,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------- Editable Home quick access ----------
 
-    private val _homeShortcuts = MutableStateFlow(HomeShortcut.parseList(prefs.getString(KEY_HOME_SHORTCUTS, null)))
-    val homeShortcuts: StateFlow<List<HomeShortcut>> = _homeShortcuts.asStateFlow()
+    private val homeShortcutStore = com.phoenix.droidvault.utils.HomeShortcuts(prefs)
 
-    private fun persistShortcuts(list: List<HomeShortcut>) {
-        _homeShortcuts.value = list
-        prefs.edit { putString(KEY_HOME_SHORTCUTS, HomeShortcut.toStorage(list)) }
-    }
-
-    /**
-     * Add [item] if absent. Returns false when it was already there, so the
-     * editor can stay open and explain rather than silently doing nothing.
-     */
-    fun addHomeShortcut(item: HomeShortcut): Boolean {
-        if (_homeShortcuts.value.any { it == item }) return false
-        persistShortcuts(_homeShortcuts.value + item)
-        return true
-    }
-
-    /**
-     * Returns false when the refusal below applied, so the caller can TELL the user.
-     *
-     * An empty row would be a dead zone on the landing page, so the last remaining
-     * shortcut is refused — but refusing silently leaves an X button that does
-     * nothing when pressed, in a UI whose whole promise is honesty. Same refusal
-     * applies to unticking the last pin in the picker.
-     */
-    fun removeHomeShortcut(item: HomeShortcut): Boolean {
-        val next = _homeShortcuts.value.filterNot { it == item }
-        if (next.isEmpty()) return false
-        persistShortcuts(next)
-        return true
-    }
-
-    fun moveHomeShortcut(from: Int, to: Int) {
-        val list = _homeShortcuts.value.toMutableList()
-        if (from !in list.indices || to !in list.indices) return
-        list.add(to, list.removeAt(from))
-        persistShortcuts(list)
-    }
-
-    fun resetHomeShortcuts() = persistShortcuts(HomeShortcut.DEFAULT)
+    val homeShortcuts: StateFlow<List<HomeShortcut>> get() = homeShortcutStore.shortcuts
+    fun addHomeShortcut(item: HomeShortcut): Boolean = homeShortcutStore.add(item)
+    fun removeHomeShortcut(item: HomeShortcut): Boolean = homeShortcutStore.remove(item)
+    fun moveHomeShortcut(from: Int, to: Int) = homeShortcutStore.move(from, to)
+    fun resetHomeShortcuts() = homeShortcutStore.reset()
 
     // ---------- Home overview (storage + root manager) ----------
 
