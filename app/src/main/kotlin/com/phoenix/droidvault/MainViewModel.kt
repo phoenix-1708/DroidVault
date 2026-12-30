@@ -4164,11 +4164,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _exportFreeKb = MutableStateFlow<Long?>(null)
     val exportFreeKb: StateFlow<Long?> = _exportFreeKb.asStateFlow()
 
-    /** Refresh the export destination's free space. Cheap: one shell `df`. */
+    /**
+     * Refresh the export destination's free space.
+     *
+     * Uses the same probe as the export gate itself ([VaultTransferManager.freeSpaceKb]),
+     * which walks up to the nearest existing ancestor and answers null when it
+     * cannot measure. `Download/DroidVault` does not exist until the first
+     * export, and a shell `df` on that missing path returned -1 — which the
+     * sheet rendered as "0 B free" and used to refuse the first export on a
+     * device that had 74 GB available.
+     */
     fun refreshExportFreeSpace() {
         viewModelScope.launch(Dispatchers.IO) {
             _exportFreeKb.value =
-                com.phoenix.droidvault.utils.AutomationSafety.freeSpaceKb(VaultTransfer.EXPORT_DIR)
+                com.phoenix.droidvault.utils.VaultTransferManager.freeSpaceKb(VaultTransfer.EXPORT_DIR)
         }
     }
 
