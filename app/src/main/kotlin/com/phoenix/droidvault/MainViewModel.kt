@@ -567,6 +567,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshDeviceBackups()
             refreshFolderArchive()
+            // Deleting every archived folder quarantines Folders.vault through
+            // moveToTrash. Without this the trash card stayed absent until the
+            // screen was left and re-entered, so the archive was recoverable in
+            // the store and invisible in the only UI that can restore it.
+            refreshTrash()
             withContext(Dispatchers.Main) {
                 context.safeToast(
                     when {

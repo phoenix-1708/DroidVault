@@ -226,8 +226,31 @@ object MigratorManager {
                     // Works for a file as well as a directory.
                     val sizeKb = Shell.cmd("du -sk ${ShellQuote.q(path)} 2>/dev/null").exec().out
                         .sumOf { it.trim().split("\\s+".toRegex()).firstOrNull()?.toLongOrNull() ?: 0L }
+                    // A quarantined single-file archive (Device/Messages.vault,
+                    // Folders.vault, …) has a digest sidecar beside it. Moving
+                    // only the .vault left the sidecar behind in Device/; an
+                    // orphan digest names an archive nobody has, and an undo
+                    // should bring the pair back together. It travels with its
+                    // owner under the same trash layout without becoming a
+                    // second Entry (which would double the batch's item count).
+                    val isFile = Shell.cmd("[ -f ${ShellQuote.q(path)} ]").exec().isSuccess
                     val res = Shell.cmd("mv -- ${ShellQuote.q(path)} ${ShellQuote.q(dest)}").exec()
                     if (res.isSuccess) {
+                        if (isFile) {
+                            val sidecar = VaultDigest.sidecarFor(path)
+                            if (Shell.cmd("[ -f ${ShellQuote.q(sidecar)} ]").exec().isSuccess) {
+                                val sidecarDest = VaultDigest.sidecarFor(dest)
+                                val sideRes = Shell.cmd(
+                                    "mv -- ${ShellQuote.q(sidecar)} ${ShellQuote.q(sidecarDest)}"
+                                ).exec()
+                                if (!sideRes.isSuccess) {
+                                    DroidVaultLogger.w(
+                                        "Trash",
+                                        "digest sidecar for ${src.name} could not be quarantined"
+                                    )
+                                }
+                            }
+                        }
                         moved += Trash.Entry(path, dest, src.parentFile?.name?.let { "$it/${src.name}" } ?: src.name, sizeKb)
                     } else {
                         failed += path
@@ -313,7 +336,26 @@ object MigratorManager {
                     File(e.originalPath).parentFile?.mkdirs()
                     val res = Shell.cmd("mv -- ${ShellQuote.q(e.trashPath)} ${ShellQuote.q(e.originalPath)}")
                         .exec()
-                    if (res.isSuccess) restored++
+                    if (res.isSuccess) {
+                        // A single-file archive's digest sidecar was quarantined
+                        // beside it (see moveToTrash). Bring the pair back
+                        // together, or the recovered archive has no digest and
+                        // the undo leaves an orphan in the trash.
+                        val trashSidecar = VaultDigest.sidecarFor(e.trashPath)
+                        if (Shell.cmd("[ -f ${ShellQuote.q(trashSidecar)} ]").exec().isSuccess) {
+                            val sideRes = Shell.cmd(
+                                "mv -- ${ShellQuote.q(trashSidecar)} " +
+                                    ShellQuote.q(VaultDigest.sidecarFor(e.originalPath))
+                            ).exec()
+                            if (!sideRes.isSuccess) {
+                                DroidVaultLogger.w(
+                                    "Trash",
+                                    "digest sidecar for ${File(e.originalPath).name} could not be restored"
+                                )
+                            }
+                        }
+                        restored++
+                    }
                 }
                 saveTrash(context, vaultPath, batches.filterNot { it.id == batchId })
                 // Drop the now-empty directory tree. Leaving it behind accumulates

@@ -212,13 +212,57 @@ class ConventionGuardTest {
         // empty, children first, and skips (rather than aborts on) one that is
         // not — which is the partially-restored case.
         val mm = read(File(mainSrc, "com/phoenix/droidvault/utils/MigratorManager.kt"))
-        val body = code(mm).substringAfter("fun restoreTrashBatch").take(2600)
+        val body = funSpan(code(mm), "restoreTrashBatch")
+        assertNotNull("could not find fun restoreTrashBatch — re-point this guard", body)
         assertTrue(
             "restoreTrashBatch must walk the batch tree depth-first and rmdir " +
                 "each empty directory; both rmdir and rmdir -p on the batch " +
                 "root orphan the per-source subdirectory",
-            body.contains("-depth") && body.contains("-type d") &&
+            body!!.contains("-depth") && body.contains("-type d") &&
                     body.contains("-exec rmdir")
+        )
+    }
+
+    @Test
+    fun `a quarantined device archive takes its digest sidecar, and undo brings it back`() {
+        // Found on device: deleting Folders.vault moved the .vault into .trash
+        // and left Folders.vault.sha256 alone in Device/ — an orphan digest
+        // naming an archive nobody has. And an undo that moved only the .vault
+        // back would leave the sidecar orphaned in the trash instead.
+        val mm = read(File(mainSrc, "com/phoenix/droidvault/utils/MigratorManager.kt"))
+        val src = code(mm)
+        val move = funSpan(src, "moveToTrash")
+        val restore = funSpan(src, "restoreTrashBatch")
+        assertNotNull("could not find fun moveToTrash — re-point this guard", move)
+        assertNotNull("could not find fun restoreTrashBatch — re-point this guard", restore)
+        assertTrue(
+            "moveToTrash must find the archive's digest sidecar and quarantine " +
+                "it beside the archive",
+            move!!.contains("VaultDigest.sidecarFor(path)") &&
+                move.contains("VaultDigest.sidecarFor(dest)")
+        )
+        assertTrue(
+            "restoreTrashBatch must find the quarantined digest sidecar and " +
+                "bring it back with its archive",
+            restore!!.contains("VaultDigest.sidecarFor(e.trashPath)") &&
+                restore.contains("VaultDigest.sidecarFor(e.originalPath)")
+        )
+    }
+
+    @Test
+    fun `the folders archive delete refreshes the trash card`() {
+        // Found on device: deleteArchivedFolders quarantined Folders.vault
+        // through moveToTrash and never refreshed the trash list, so the card
+        // stayed "No Folders archive" with no recoverable-deletion banner until
+        // Manage was left and re-entered. The archive was safe in the store and
+        // invisible in the only UI that can put it back.
+        val src = code(read(File(mainSrc, "com/phoenix/droidvault/MainViewModel.kt")))
+        val body = funSpan(src, "deleteArchivedFolders")
+        assertNotNull("could not find deleteArchivedFolders — re-point this guard", body)
+        assertTrue(
+            "deleting the folders archive can quarantine it; the trash list " +
+                "must be re-read so the recoverable-deletion card appears",
+            body!!.contains("refreshTrash()")
         )
     }
 
