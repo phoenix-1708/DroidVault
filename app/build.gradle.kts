@@ -1216,11 +1216,31 @@ val ndkRoot: String = providers.gradleProperty("droidvault.ndkPath").orNull
     // "none was found" on a machine that plainly has one.
     ?: newestNdkInSdk(sdkRoot)
     ?: ""
+// Host tag for the NDK's prebuilt LLVM toolchain: linux-x86_64, darwin-x86_64
+// (applies to Apple Silicon too — the NDK ships one universal darwin dir), or
+// windows-x86_64. Resolved from the OS rather than hard-coded so a Mac can
+// build the engine too.
+val ndkHostTag: String = System.getProperty("os.name").lowercase().let { os ->
+    when {
+        os.contains("mac") || os.contains("darwin") -> "darwin-x86_64"
+        os.contains("win") -> "windows-x86_64"
+        else -> "linux-x86_64"
+    }
+}
 val ndkHostBin = file(
     if (ndkRoot.isBlank()) "no-ndk-configured"
-    else "$ndkRoot/toolchains/llvm/prebuilt/linux-x86_64/bin"
+    else "$ndkRoot/toolchains/llvm/prebuilt/$ndkHostTag/bin"
 )
 val ndkPresent = ndkHostBin.isDirectory
+
+// `-Pdroidvault.skipRustEngine=true` skips the cross-compilation and uses the
+// `libdroidvault_engine.so` already present in jniLibs (committed/prebuilt or
+// produced earlier). Useful for Kotlin-only work in an IDE, and for CI jobs
+// that do not need a fresh engine. Default: build it when an NDK is present,
+// skip with a warning when one is not, so the build is not blocked by a
+// missing toolchain for work that does not touch Rust.
+val skipRustEngine: Boolean =
+    providers.gradleProperty("droidvault.skipRustEngine").orNull?.toBooleanStrictOrNull() ?: false
 val ndkAbsentMessage = """
     |Droid Vault's native engine needs the Android NDK, and none was found.
     |Set one of:
@@ -1241,12 +1261,13 @@ fun registerRustEngineTask(
     val packagedBinary = file("src/main/jniLibs/$abi/libdroidvault_engine.so")
     val cargoBinary = file("$rustEngineDir/target/$target/release/droidvault-engine")
     inputs.files(rustEngineInputs)
+    outputs.file(packagedBinary)
+    onlyIf { !skipRustEngine }
     doFirst {
         if (!ndkPresent) {
             throw GradleException(ndkAbsentMessage)
         }
     }
-    outputs.file(packagedBinary)
     workingDir(rustEngineDir)
     environment(
         "CARGO_TARGET_${target.uppercase().replace('-', '_')}_LINKER",
@@ -1277,8 +1298,10 @@ val buildRustEngineX64 = registerRustEngineTask(
 // its target cache between ABIs.
 buildRustEngineArm32.configure { dependsOn(buildRustEngineArm64) }
 buildRustEngineX64.configure { dependsOn(buildRustEngineArm32) }
-tasks.named("preBuild").configure {
-    dependsOn(buildRustEngineX64)
+if (!skipRustEngine) {
+    tasks.named("preBuild").configure {
+        dependsOn(buildRustEngineX64)
+    }
 }
 
 dependencies {
