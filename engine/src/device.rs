@@ -101,6 +101,12 @@ fn decode_xml(value: &str) -> String {
 ///
 /// Decoding is by hex position, so it is total over the real encoding. Anything
 /// that is not hex, or carries bits outside the ones defined here, is `None`.
+///
+/// This function NEVER returns `Some("open")`. An empty mask is AOSP's
+/// OWNER_ABUNDONED / "nothing configured" and must not become an open network;
+/// a genuinely open network is therefore skipped, not re-added without its
+/// protection. The restore loop has no `"open"` arm for that reason — see
+/// `restore_wifi`.
 pub fn classify_key_mgmt(value: &str) -> Option<&'static str> {
     let raw = value.trim();
     // base64 of a hex string: the platform writes it, but a hand-edited or
@@ -289,15 +295,10 @@ pub fn restore_wifi(source: &str) -> WifiOutcome {
         // SSIDs and passphrases contain private network details; emit only an index.
         protocol::info(&format!("Adding network {count}"));
         match security {
-            Some(sec) if sec == "open" => {
-                if status("cmd", ["wifi", "add-network", &ssid, "open"]) {
-                    outcome.added += 1;
-                    ssids.push(ssid);
-                } else {
-                    outcome.failed += 1;
-                    protocol::info(&format!("Network {count} was refused by the device"));
-                }
-            }
+            // `classify_key_mgmt` never returns `"open"` — an empty mask is
+            // treated as unreadable (fail closed), and this arm existed only
+            // while that was still being decided. A `Some(sec)` here is always
+            // a real security type and needs the passphrase.
             Some(sec) => {
                 if status("cmd", ["wifi", "add-network", &ssid, sec, &psk]) {
                     outcome.added += 1;
@@ -597,6 +598,9 @@ mod wifi_security_tests {
                  under any credential type"
             );
         }
+        // The empty mask in its canonical encoded form too: AOSP's
+        // OWNER_ABUNDONED / "nothing configured" is not an open network.
+        assert_eq!(classify_key_mgmt(&encode(0)), None);
     }
 
     #[test]
