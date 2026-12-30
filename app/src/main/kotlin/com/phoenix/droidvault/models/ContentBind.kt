@@ -1,14 +1,14 @@
 package com.phoenix.droidvault.models
 
 /**
- * Build the `--bind` argument for the `content` CLI safely.
+ * Build the `--bind` arguments for the `content` CLI safely.
  *
  * The CLI parses a binding as `key:type:value` with `\` as its escape
  * character inside the value — the same parser that turned a colon-bearing SMS
  * body into `[ERROR] Binding not well formed` while the CLI still exited 0.
- * So the value is escaped for that parser (backslash doubled first, then the
- * colon — [com.phoenix.droidvault.utils.SmsViaRoot.cliEscape] is that one rule)
- * and the whole argument is then single-quoted for the shell.
+ * So the value is escaped for that parser by the ONE rule the SMS writer also
+ * uses ([com.phoenix.droidvault.utils.SmsViaRoot.cliEscape]), and the whole
+ * argument is then single-quoted for the shell.
  *
  * Returns null for a key that is not a content-provider column name, or a type
  * this helper does not know how to bind — callers drop that binding rather than
@@ -33,8 +33,14 @@ object ContentBind {
         }
     }
 
-    /** The `content` CLI's own escaping, applied to the value only. */
-    internal fun escape(value: String): String = value.replace("\\", "\\\\").replace(":", "\\:")
+    /**
+     * The `content` CLI's own escaping, applied to the value only.
+     *
+     * Delegates to the single implementation in SmsViaRoot so the two write
+     * paths cannot drift on what a colon or a backslash means.
+     */
+    internal fun escape(value: String): String =
+        com.phoenix.droidvault.utils.SmsViaRoot.cliEscape(value)
 
     /** POSIX single-quote, same rule as [com.phoenix.droidvault.utils.ShellQuote.q]. */
     private fun quote(s: String): String = "'" + s.replace("'", "'\"'\"'") + "'"

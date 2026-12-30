@@ -642,12 +642,12 @@ object VaultTransferManager {
          * one file by name instead of sweeping the tree.
          *
          * The sweep is correct at the START of a run, when none of our files
-         * exist yet. It is not correct at the END: an export and an automation
-         * run do not exclude each other — this path never took the run gate —
-         * so a blanket delete in `finally` could remove a file a *live* export
-         * is still writing into, and that writer would carry on into a file
-         * that no longer exists. Deleting by name is the only version of this
-         * that cannot take someone else's work with it.
+         * exist yet. It is not correct at the END: a blanket delete in `finally`
+         * could remove a file another live path is still writing into, and that
+         * writer would carry on into a file that no longer exists. Deleting by
+         * name is the only version of this that cannot take someone else's work
+         * with it. (The export now takes the gate too — `gateHeld` — but
+         * deleting by name remains the safe form.)
          */
         var ownedPart: String? = null
         val acquiredHere =
@@ -1495,7 +1495,7 @@ object VaultTransferManager {
             val keptTotal = weightedTotal(keptSizes)
             onProgress?.invoke(
                 0,
-                TransferProgress.sizeLabel(0L, weightedTotal(sizes)),
+                TransferProgress.sizeLabel(0L, weightedTotal(sizes) + keptTotal),
                 TransferPhase.COPYING
             )
 
@@ -1578,7 +1578,6 @@ object VaultTransferManager {
             val deviceWeighted = TransferProgress.Weighted(deviceSizes)
             var deviceAdded = 0
             var deviceReplaced = 0
-            var deviceKeptBytes = 0L
             Shell.cmd("mkdir -p ${ShellQuote.q("$vaultPath/Device")}").exec()
             for (name in deviceNames) {
                 if (cancel?.get() == true) {
@@ -1589,10 +1588,10 @@ object VaultTransferManager {
                     "[ -e ${ShellQuote.q("$vaultPath/Device/$name")} ]"
                 ).exec().isSuccess
                 if (already && merge != VaultTransfer.Merge.REPLACE) {
-                    // KEEP_DESTINATION: leave the existing device archive alone,
-                    // but count its bytes so the bar and its label still reach
-                    // the total for work that is already there.
-                    deviceKeptBytes += deviceSizes[name] ?: 0L
+                    // KEEP_DESTINATION: leave the existing device archive alone.
+                    // Its bytes are still counted by deviceWeighted.complete
+                    // below, so the label can reach the total without adding
+                    // them twice.
                 } else {
                     val ok = Shell.cmd(
                         "cp -f ${ShellQuote.q("$staging/Device/$name")} " +
@@ -1611,7 +1610,7 @@ object VaultTransferManager {
                 onProgress?.invoke(
                     (weighted.lastPercent + devicePct) / 2,
                     TransferProgress.sizeLabel(
-                        weighted.doneBytes + keptTotal + deviceWeighted.doneBytes + deviceKeptBytes,
+                        weighted.doneBytes + keptTotal + deviceWeighted.doneBytes,
                         weightedTotal(sizes) + keptTotal + weightedTotal(deviceSizes)
                     ),
                     TransferPhase.COPYING

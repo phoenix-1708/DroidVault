@@ -1322,10 +1322,17 @@ object DeviceManager {
         return null
     }
 
-    /** Existing MMS signatures: (date, msg_box) — one shared rule, see [MmsSignature]. */
-    private fun existingMmsSignatures(context: Context): MutableSet<String> {
+    /**
+     * The MMS signatures the store holds, or null when the query failed.
+     *
+     * Null means "could not read" and must not be turned into an empty set: an
+     * empty answer would make every staged message look missing and report a
+     * successful restore as failed. A dedupe base treats null as empty
+     * ([existingMmsSignatures]); the read-back treats it as "unverified".
+     */
+    private fun readMmsSignatures(context: Context): Set<String>? {
         val seen = HashSet<String>()
-        try {
+        return try {
             context.contentResolver.query(
                 "content://mms".toUri(),
                 arrayOf("date", "msg_box"), null, null, null
@@ -1333,13 +1340,18 @@ object DeviceManager {
                 while (c.moveToNext()) {
                     seen.add(MmsSignature.of(c.getLong(0), c.getInt(1)))
                 }
-            }
+                seen
+            } ?: null
         } catch (e: Exception) {
-            Log.w("DeviceManager", "MMS dedup pre-load failed: ${e.message}")
+            Log.w("DeviceManager", "MMS signature read failed: ${e.message}")
             DroidVaultLogger.w("DeviceData", "MMS dedup pre-load failed (restoring without dedup): ${e.javaClass.simpleName}")
+            null
         }
-        return seen
     }
+
+    /** Existing MMS signatures: (date, msg_box) — one shared rule, see [MmsSignature]. */
+    private fun existingMmsSignatures(context: Context): MutableSet<String> =
+        readMmsSignatures(context)?.toMutableSet() ?: HashSet()
 
     /**
      * Restore the `mms` array.
@@ -1511,7 +1523,6 @@ object DeviceManager {
                 dupes++
                 continue
             }
-            staged.add(mmsSig)
             // `.toUri()` used to bind to the `else` branch ONLY, so this inferred as
             // Any and every INBOX MMS hit the cast below, throwing ClassCastException.
             // Both throws were caught, so the forceInsertHeader root fallback never
@@ -1544,6 +1555,10 @@ object DeviceManager {
                     DroidVaultLogger.w("DeviceData", "MMS header insert returned no row id")
                     continue
                 }
+                // Staged only once the header actually landed: a failed header
+                // must not enter the read-back set, or it would be reported as
+                // "missing from the store" and counted as a failure twice.
+                staged.add(mmsSig)
                 count++; onProgress("Restoring Messages ($count)...")
                 Log.d(
                     "DeviceManager",
@@ -1687,11 +1702,10 @@ object DeviceManager {
     private fun countMmsNotStored(context: Context, staged: Set<String>): Int {
         if (staged.isEmpty()) return 0
         repeat(VERIFY_ATTEMPTS) { attempt ->
-            try {
-                val present = existingMmsSignatures(context)
+            val present = readMmsSignatures(context)
+            if (present != null) {
                 val missing = staged.count { it !in present }
                 if (missing == 0 || attempt == VERIFY_ATTEMPTS - 1) return missing
-            } catch (_: Exception) {
             }
             try {
                 Thread.sleep(400)
