@@ -2306,11 +2306,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         return@launch
                     }
                     DroidVaultLogger.i("Restore", "before-restore backup: ${capture.summary()}")
-                    // A device restore MERGES into the provider (Messages and
-                    // Calls dedupe, Contacts and Wi-Fi add), so a failed capture
-                    // cannot destroy what is on the phone — it only means the
-                    // restore reads the older archive. Said out loud for the
-                    // item, never silently.
+                    // A device restore MERGES into the provider (Messages,
+                    // Calls and Contacts dedupe, Wi-Fi adds), so a failed
+                    // capture cannot destroy what is on the phone — it only
+                    // means the restore reads the older archive. Said out loud
+                    // for the item, never silently.
                     capture.failed.forEach { (item, reason) ->
                         context.safeToast(
                             com.phoenix.droidvault.models.PreRestoreBackup

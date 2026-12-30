@@ -16,6 +16,8 @@ import android.util.JsonToken
 import android.util.JsonWriter
 import android.util.Log
 import androidx.core.net.toUri
+import com.phoenix.droidvault.models.ContactCard
+import com.phoenix.droidvault.models.ContactVCard
 import com.phoenix.droidvault.models.DeviceArchiveInfo
 import com.phoenix.droidvault.models.DeviceArchiveReader
 import com.phoenix.droidvault.models.DeviceDataItem
@@ -407,181 +409,178 @@ object DeviceManager {
         }
     }
 
-    private fun decodeQuotedPrintable(input: String): String {
-        return try {
-            val out = java.io.ByteArrayOutputStream()
-            var i = 0
-            while (i < input.length) {
-                val c = input[i]
-                if (c == '=') {
-                    val hex = input.substring(i + 1, i + 3); out.write(hex.toInt(16)); i += 3
-                } else {
-                    out.write(c.code); i++
+    /** Result of a Contacts restore: what was written and how many were already there. */
+    private data class ContactImportResult(val written: Int, val duplicates: Int)
+
+    /**
+     * Existing contact identities, to make a Contacts restore idempotent the
+     * way Messages and Calls already are. Read from the provider's Data table
+     * once: a per-contact query would be hundreds of round trips.
+     */
+    private fun existingContactSignatures(context: Context): Set<String> {
+        val names = HashMap<Long, String?>()
+        val phones = HashMap<Long, MutableList<String>>()
+        try {
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Data.RAW_CONTACT_ID,
+                    ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME
+                ),
+                "${ContactsContract.Data.MIMETYPE} = ?",
+                arrayOf(ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE),
+                null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val raw = c.getLong(0)
+                    names[raw] = if (c.isNull(1)) null else c.getString(1)
                 }
             }
-            out.toString("UTF-8")
-        } catch (_: Exception) {
-            input
+            context.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.Data.RAW_CONTACT_ID,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                ),
+                "${ContactsContract.Data.MIMETYPE} = ?",
+                arrayOf(ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE),
+                null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val raw = c.getLong(0)
+                    if (!c.isNull(1)) {
+                        phones.getOrPut(raw) { mutableListOf() }.add(c.getString(1))
+                    }
+                }
+            }
+            val ids = HashSet<Long>()
+            ids.addAll(names.keys)
+            ids.addAll(phones.keys)
+            return ids.mapTo(HashSet()) { id ->
+                ContactVCard.signature(names[id], phones[id].orEmpty())
+            }
+        } catch (e: Exception) {
+            // A failed pre-load is not proof the phone has no contacts; the
+            // call-log path makes the same honest choice and restores without
+            // dedupe rather than refusing the whole item.
+            Log.w("DeviceManager", "contacts dedup pre-load failed: ${e.message}")
+            DroidVaultLogger.w(
+                "DeviceData",
+                "contacts dedup pre-load failed (restoring without dedup): ${e.javaClass.simpleName}"
+            )
+            return emptySet()
         }
     }
 
     /**
      * Import a vCard file, and report what could not be written.
      *
-     * Returns the number of contacts that were written. The old version
-     * swallowed every exception into a `printStackTrace()` — a stack trace on
-     * the logcat nobody reads, and an item the verdict recorded as a SUCCESS
-     * because nothing ever said otherwise. A provider that refuses a batch
-     * throws, and that is a failed restore, not a detail.
+     * Returns how many cards were written and how many were already present
+     * (skipped by the same idempotency rule Messages and Calls use). The old
+     * version swallowed every exception into a `printStackTrace()` — a stack
+     * trace on the logcat nobody reads, and an item the verdict recorded as a
+     * SUCCESS because nothing ever said otherwise. A provider that refuses a
+     * batch throws, and that is a failed restore, not a detail.
      */
     private fun importVcf(
         context: Context,
         vcfFile: File,
         onFailure: (String) -> Unit,
         updateProgress: (Int) -> Unit
-    ): Int {
+    ): ContactImportResult {
         var written = 0
+        var duplicates = 0
         try {
+            val cards = ContactVCard.parse(vcfFile.readLines())
+            val existing = existingContactSignatures(context)
+            val (fresh, skipped) = ContactVCard.withoutExisting(cards, existing)
+            duplicates = skipped
+
             val ops = ArrayList<ContentProviderOperation>()
-            val unfoldedLines = mutableListOf<String>()
-            var cur: StringBuilder? = null
-            vcfFile.forEachLine { line ->
-                if (line.startsWith(" ") || line.startsWith("\t")) cur?.append(
-                    line.substring(
-                        1
+            var batchCards = 0
+
+            fun appendCard(card: ContactCard) {
+                val rIdx = ops.size
+                ops.add(
+                    ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
+                        .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, null)
+                        .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, null)
+                        .build()
+                )
+                ops.add(
+                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rIdx)
+                        .withValue(
+                            ContactsContract.Data.MIMETYPE,
+                            ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE
+                        )
+                        .withValue(
+                            ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME,
+                            card.name ?: "Unknown"
+                        ).build()
+                )
+                card.phones.forEach { phone ->
+                    ops.add(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rIdx)
+                            .withValue(
+                                ContactsContract.Data.MIMETYPE,
+                                ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE
+                            )
+                            .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, phone)
+                            .withValue(
+                                ContactsContract.CommonDataKinds.Phone.TYPE,
+                                ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
+                            ).build()
                     )
-                ) else {
-                    cur?.let { unfoldedLines.add(it.toString()) }; cur = StringBuilder(line)
                 }
-            }
-            cur?.let { unfoldedLines.add(it.toString()) }
-            var name: String? = null
-            val phones = mutableListOf<String>()
-            var photo: ByteArray? = null
-            val total = unfoldedLines.size
-            // Contacts seen, so a partial import can say how many of them did
-            // not land. The old code only knew whether the batch call threw.
-            var cards = 0
-            unfoldedLines.forEachIndexed { i, line ->
-                when {
-                    line.startsWith("BEGIN:VCARD", true) -> {
-                        name = null; phones.clear(); photo = null
+                card.photoBase64?.let { encoded ->
+                    val photo = try {
+                        android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                    } catch (_: Exception) {
+                        null
                     }
-
-                    line.startsWith("FN:", true) || line.startsWith("FN;", true) -> {
-                        val v = line.substringAfter(":").trim(); name = if (line.contains(
-                                "ENCODING=QUOTED-PRINTABLE",
-                                true
-                            )
-                        ) decodeQuotedPrintable(v) else v
-                    }
-
-                    (line.startsWith("N:", true) || line.startsWith(
-                        "N;",
-                        true
-                    )) && name == null -> {
-                        val v = line.substringAfter(":").trim()
-                        val d = if (line.contains(
-                                "ENCODING=QUOTED-PRINTABLE",
-                                true
-                            )
-                        ) decodeQuotedPrintable(v) else v; name =
-                            d.split(";").filter { it.isNotBlank() }.joinToString(" ")
-                    }
-
-                    line.startsWith("TEL", true) -> {
-                        val n = line.substringAfter(":").trim(); if (n.isNotEmpty()) phones.add(n)
-                    }
-
-                    line.startsWith("PHOTO", true) -> {
-                        try {
-                            photo = android.util.Base64.decode(
-                                line.substringAfter(":").trim(),
-                                android.util.Base64.DEFAULT
-                            )
-                        } catch (_: Exception) {
-                        }
-                    }
-
-                    line.startsWith("END:VCARD", true) -> {
-                        if (!name.isNullOrEmpty() || phones.isNotEmpty()) {
-                            cards++
-                            val rIdx = ops.size
-                            ops.add(
-                                ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
-                                    .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, null)
-                                    .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, null)
-                                    .build()
-                            )
-                            ops.add(
-                                ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                                    .withValueBackReference(
-                                        ContactsContract.Data.RAW_CONTACT_ID,
-                                        rIdx
-                                    ).withValue(
-                                        ContactsContract.Data.MIMETYPE,
-                                        ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE
-                                    ).withValue(
-                                        ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME,
-                                        name ?: "Unknown"
-                                    ).build()
-                            )
-                            phones.forEach {
-                                ops.add(
-                                    ContentProviderOperation.newInsert(
-                                        ContactsContract.Data.CONTENT_URI
-                                    ).withValueBackReference(
-                                        ContactsContract.Data.RAW_CONTACT_ID,
-                                        rIdx
-                                    ).withValue(
-                                        ContactsContract.Data.MIMETYPE,
-                                        ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE
-                                    ).withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, it)
-                                        .withValue(
-                                            ContactsContract.CommonDataKinds.Phone.TYPE,
-                                            ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
-                                        ).build()
+                    if (photo != null) {
+                        ops.add(
+                            ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                                .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rIdx)
+                                .withValue(
+                                    ContactsContract.Data.MIMETYPE,
+                                    ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE
                                 )
-                            }
-                            photo?.let {
-                                ops.add(
-                                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                                        .withValueBackReference(
-                                            ContactsContract.Data.RAW_CONTACT_ID,
-                                            rIdx
-                                        ).withValue(
-                                            ContactsContract.Data.MIMETYPE,
-                                            ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE
-                                        )
-                                        .withValue(ContactsContract.CommonDataKinds.Photo.PHOTO, it)
-                                        .build()
-                                )
-                            }
-                        }
-                        if (ops.size > 100) {
-                            val before = cards
-                            context.contentResolver.applyBatch(
-                                ContactsContract.AUTHORITY,
-                                ops
-                            ); written += cards - before; ops.clear()
-                        }
+                                .withValue(ContactsContract.CommonDataKinds.Photo.PHOTO, photo)
+                                .build()
+                        )
                     }
                 }
-                if (i % 50 == 0 && total > 0) updateProgress(i * 100 / total)
+                batchCards++
             }
-            if (ops.isNotEmpty()) {
-                val before = cards
-                context.contentResolver.applyBatch(
-                    ContactsContract.AUTHORITY,
-                    ops
-                ); written += cards - before
+
+            fun flush() {
+                if (ops.isEmpty()) return
+                context.contentResolver.applyBatch(ContactsContract.AUTHORITY, ops)
+                written += batchCards
+                ops.clear()
+                batchCards = 0
             }
-            return written
+
+            fresh.forEachIndexed { i, card ->
+                appendCard(card)
+                if (ops.size > 100) flush()
+                if (fresh.isNotEmpty()) updateProgress(i * 100 / fresh.size)
+            }
+            flush()
+            updateProgress(100)
+            DroidVaultLogger.i(
+                "DeviceData",
+                "contacts restore: written=$written duplicates=$duplicates"
+            )
+            return ContactImportResult(written, duplicates)
         } catch (e: Exception) {
             Log.e("DeviceManager", "Failed to import contacts", e)
             DroidVaultLogger.w("DeviceData", "contacts could not be written: ${e.javaClass.simpleName}")
             onFailure("contacts could not be written: ${e.message}")
-            return written
+            return ContactImportResult(written, duplicates)
         }
     }
 
@@ -1367,7 +1366,7 @@ object DeviceManager {
                     seen.add(MmsSignature.of(c.getLong(0), c.getInt(1)))
                 }
                 seen
-            } ?: null
+            }
         } catch (e: Exception) {
             Log.w("DeviceManager", "MMS signature read failed: ${e.message}")
             DroidVaultLogger.w("DeviceData", "MMS dedup pre-load failed (restoring without dedup): ${e.javaClass.simpleName}")
@@ -2355,7 +2354,7 @@ object DeviceManager {
                     reclaimCacheDir(context, "Contacts.vcf")
                     val vcf = File(context.cacheDir, "Contacts.vcf")
                     if (vcf.exists()) {
-                        val written = importVcf(
+                        val imported = importVcf(
                             context,
                             vcf,
                             onFailure = { reason -> onItemFailure?.invoke("Contacts", reason) }
@@ -2368,8 +2367,9 @@ object DeviceManager {
                         // The provider accepted the batch and the contacts are
                         // not on the device: the import said nothing. A file
                         // that held contacts and produced none is a failure,
-                        // not an empty address book.
-                        if (written == 0 && vcf.length() > 0) {
+                        // not an empty address book. Cards skipped because the
+                        // phone already holds them are a successful restore.
+                        if (imported.written == 0 && imported.duplicates == 0 && vcf.length() > 0) {
                             onItemFailure?.invoke(
                                 "Contacts",
                                 "no contacts could be written"
