@@ -1,0 +1,116 @@
+# Runs the unit suites on every push and pull request so a regression fails the
+# build before anything is tagged. The release workflow only triggers on `v*`
+# tags, which meant `ConventionGuardTest` — the mechanism enforcing most of the
+# project's invariants (AGENTS.md §4) — was exercised by hand only.
+#
+# Two independent jobs:
+#   - rust-tests: the engine's own suite (`cargo test`) and formatting.
+#   - kotlin-tests: `testDebugUnitTest` (pure logic, planners, parsers, theme
+#     and the convention guards). The Rust engine tasks are excluded because
+#     `preBuild` depends on them but the Kotlin tests do not need the binary;
+#     that keeps this job free of the NDK and cross-compile toolchain.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-tests:
+    name: Rust engine tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Cache the cargo registry and target dir
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('engine/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: cargo fmt --check
+        working-directory: engine
+        run: cargo fmt --check
+
+      - name: cargo test
+        working-directory: engine
+        run: cargo test --locked
+
+  kotlin-tests:
+    name: Kotlin unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # The runner image carries the Android SDK and cmdline-tools, but the
+      # platform/build-tools version this project targets (compileSdk 37) is
+      # not on it and the layout of cmdline-tools is not guaranteed. Same
+      # discovery approach the release workflow uses.
+      - name: Install SDK platform and build tools
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "SDK root: $SDK_ROOT"
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager \
+            "$SDK_ROOT"/cmdline-tools/latest/bin/sdkmanager \
+            /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager \
+            /usr/lib/android-sdk/cmdline-tools/*/bin/sdkmanager \
+            "$(command -v sdkmanager 2>/dev/null || true)"
+          do
+            [ -n "$candidate" ] && [ -x "$candidate" ] && { SDKMANAGER="$candidate"; break; }
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::no usable sdkmanager found"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+          # ".0" on the platform is required: Google publishes
+          # platforms;android-37.0 and the unsuffixed name fails to resolve.
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" \
+            "platforms;android-37.0" \
+            "build-tools;37.0.0"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Run unit tests
+        run: |
+          sh gradlew testDebugUnitTest --no-configuration-cache \
+            -x buildRustEngineX64 -x buildRustEngineArm32 -x buildRustEngineArm64
+
+      - name: Upload test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kotlin-test-report
+          path: app/build/reports/tests/testDebugUnitTest
+          if-no-files-found: ignore

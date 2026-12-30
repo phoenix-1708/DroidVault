@@ -1,7 +1,31 @@
 # Setting up an automated release
 
 The release workflow builds and publishes the APKs when you push a `v*` tag.
-This page covers the one-time setup it needs.
+This page covers the one-time setup it needs, and the commands for running the
+unit suites locally.
+
+## Running the tests locally
+
+```sh
+# Rust engine — no Android toolchain needed
+cd engine && cargo test && cargo fmt --check && cd ..
+
+# Kotlin unit tests — needs JDK 21+ to run Gradle; no NDK required because the
+# Rust engine tasks are excluded (the tests are pure logic, planners, parsers,
+# theme and the ConventionGuardTest guards).
+sh gradlew testDebugUnitTest --no-configuration-cache \
+    -x buildRustEngineX64 -x buildRustEngineArm32 -x buildRustEngineArm64
+```
+
+`--no-configuration-cache` is deliberate: the project disables the Gradle
+configuration cache (`gradle.properties`) and the Rust `Exec` tasks are not
+configuration-cache compatible.
+
+The first run needs network access once to resolve `libsu` (JitPack); after that
+`--offline` works from the local Gradle cache.
+
+Both suites also run on every push and pull request via
+`.github/workflows/ci.yml`.
 
 ## 1. Repository secrets
 
