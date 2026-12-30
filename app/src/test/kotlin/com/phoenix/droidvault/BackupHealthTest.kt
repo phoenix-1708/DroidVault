@@ -95,6 +95,35 @@ class BackupHealthTest {
     }
 
     @Test
+    fun `healthy names only the device archives that were actually checked`() {
+        // Found on device: after the Folders archive was deleted and Verify
+        // reported the remaining archives readable, the Home card still promised
+        // that "folders" could be restored. The detail must come from the rows
+        // the engine reported, not from a fixed sentence listing every kind.
+        val withDevice = VerificationReport(
+            apps = listOf(app("com.a.one", true)),
+            total = 2,
+            okCount = 2,
+            deviceItems = listOf(
+                DeviceVerification(item = DeviceDataItem.MESSAGES, archiveName = "Messages.vault", ok = true),
+                DeviceVerification(item = DeviceDataItem.WIFI, archiveName = "Wi-Fi.vault", ok = true)
+            )
+        )
+        val h = BackupHealth.from(withDevice)
+        assertEquals(HealthSeverity.HEALTHY, h.severity)
+        assertTrue("must name the checked archives: ${h.detail}", h.detail!!.contains("Messages"))
+        assertTrue("must name the checked archives: ${h.detail}", h.detail.contains("Wi-Fi"))
+        assertFalse("must not promise an archive that is not there: ${h.detail}", h.detail.contains("Folders"))
+    }
+
+    @Test
+    fun `healthy without device rows does not claim device archives were checked`() {
+        val h = BackupHealth.from(report())
+        assertEquals(HealthSeverity.HEALTHY, h.severity)
+        assertFalse("must not invent device archives: ${h.detail}", h.detail!!.contains("device archive"))
+    }
+
+    @Test
     fun `a healthy vault still offers a check`() {
         // The result lives in memory only, so hiding the control in the good
         // state left no way to ask again without restarting the app — the button

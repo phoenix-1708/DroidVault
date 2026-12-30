@@ -219,12 +219,21 @@ data class BackupHealth(
                     canVerify = true
                 )
             }
+            // Name only the device archives this run actually checked. The list
+            // used to be a fixed sentence ending in "folders", so deleting the
+            // Folders archive and verifying the rest still told the user folders
+            // could be restored — a claim about an archive nobody has. The rows
+            // the engine reported are the only authority for what was covered.
+            val deviceLabels = report.deviceItems.mapNotNull { it.item?.label }
             return BackupHealth(
                 severity = HealthSeverity.HEALTHY,
                 title = "All ${AppParts.count(report.total, "backup")} readable",
-                detail = "Verified — every app archive and device archive (messages, " +
-                        "calls, contacts, Wi-Fi, wallpaper, Bluetooth, folders) can be " +
-                        "restored.",
+                detail = if (deviceLabels.isEmpty()) {
+                    "Verified — every archive this check covered can be restored."
+                } else {
+                    "Verified — every app archive and device archive " +
+                        "(${deviceLabels.joinToString(", ")}) can be restored."
+                },
                 // Offered even when healthy, because a check is a thing a user
                 // does on purpose — after a ROM flash, after copying a vault in,
                 // or because they want to know again. Hiding the control in the
