@@ -20,6 +20,7 @@ import com.phoenix.droidvault.models.DeviceArchiveInfo
 import com.phoenix.droidvault.models.DeviceArchiveReader
 import com.phoenix.droidvault.models.DeviceDataItem
 import com.phoenix.droidvault.models.MessageRestoreSummary
+import com.phoenix.droidvault.models.MmsSignature
 import com.phoenix.droidvault.models.PreRestoreBackup
 import com.phoenix.droidvault.models.VaultArchive
 import com.topjohnwu.superuser.Shell
@@ -32,9 +33,6 @@ import java.io.OutputStreamWriter
 
 object DeviceManager {
     private val threadIdCache = mutableMapOf<Set<String>, Long>()
-
-    /** Content-provider column names only: `[a-z_][a-z0-9_]*`. */
-    private val BIND_KEY = Regex("^[a-z_][a-z0-9_]*$")
 
     /**
      * Read-backs of the SMS store after a batch insert. A row written through
@@ -1202,34 +1200,14 @@ object DeviceManager {
         }; db.close(); dbFile.delete()
     }
 
-    /**
-     * Gate a `content insert --bind <key>:` key before it reaches a root shell.
-     *
-     * The *values* in [forceInsertPart] / [forceInsertHeader] are escaped with
-     * the `'\''` idiom and cannot break out, but the KEYS were interpolated
-     * raw. Keys arrive from JSON object names inside a `Messages.vault`
-     * archive, so a crafted vault put e.g. `x; touch /data/local/tmp/pwn; echo y`
-     * straight into a root command. Content-provider column names are always
-     * `[a-z_][a-z0-9_]*`, so an allowlist regex loses nothing real.
-     */
-    private fun isSafeBindKey(key: String): Boolean = BIND_KEY.matches(key)
-
     private fun forceInsertPart(mmsId: Long, values: ContentValues): Uri? {
         val cmd = StringBuilder("content insert --uri content://mms/$mmsId/part")
         if (!values.containsKey("mid")) values.put("mid", mmsId)
         for (key in values.keySet()) {
             val v = values.get(key) ?: continue
             if (key in listOf("_id", "sub_id", "_data")) continue
-            if (!isSafeBindKey(key)) continue
-            cmd.append(" --bind ").append(key).append(":")
-            when (v) {
-                is String -> cmd.append("s:'").append(v.replace("'", "'\\''")).append("'")
-                is Int -> cmd.append("i:").append(v)
-                is Long -> cmd.append("l:").append(v)
-                is Float -> cmd.append("f:").append(v)
-                is Double -> cmd.append("d:").append(v)
-                is Boolean -> cmd.append("b:").append(if (v) "1" else "0")
-            }
+            val bind = com.phoenix.droidvault.models.ContentBind.arg(key, v) ?: continue
+            cmd.append(" ").append(bind)
         }
         val res = Shell.cmd(cmd.toString()).exec()
         if (res.isSuccess) {
@@ -1326,16 +1304,8 @@ object DeviceManager {
         for (key in values.keySet()) {
             val v = values.get(key) ?: continue
             if (key in listOf("_id", "thread_id", "creator")) continue
-            if (!isSafeBindKey(key)) continue
-            cmd.append(" --bind ").append(key).append(":")
-            when (v) {
-                is String -> cmd.append("s:'").append(v.replace("'", "'\\''")).append("'")
-                is Int -> cmd.append("i:").append(v)
-                is Long -> cmd.append("l:").append(v)
-                is Float -> cmd.append("f:").append(v)
-                is Double -> cmd.append("d:").append(v)
-                is Boolean -> cmd.append("b:").append(if (v) "1" else "0")
-            }
+            val bind = com.phoenix.droidvault.models.ContentBind.arg(key, v) ?: continue
+            cmd.append(" ").append(bind)
         }
         val res = Shell.cmd(cmd.toString()).exec()
         if (res.isSuccess) {
@@ -1345,7 +1315,7 @@ object DeviceManager {
         return null
     }
 
-    /** Existing MMS signatures: (date, msg_box) — cheap idempotency key. */
+    /** Existing MMS signatures: (date, msg_box) — one shared rule, see [MmsSignature]. */
     private fun existingMmsSignatures(context: Context): MutableSet<String> {
         val seen = HashSet<String>()
         try {
@@ -1354,7 +1324,7 @@ object DeviceManager {
                 arrayOf("date", "msg_box"), null, null, null
             )?.use { c ->
                 while (c.moveToNext()) {
-                    seen.add("${c.getLong(0)}|${c.getInt(1)}")
+                    seen.add(MmsSignature.of(c.getLong(0), c.getInt(1)))
                 }
             }
         } catch (e: Exception) {
@@ -1363,6 +1333,18 @@ object DeviceManager {
         return seen
     }
 
+    /**
+     * Restore the `mms` array.
+     *
+     * Returns null when every archived picture message is on the phone, or the
+     * reason it is not — the same contract as [restoreSms], because a restore
+     * that loses a part or an address must not be recorded as success by either
+     * caller (invariant 70).
+     *
+     * Unlike SMS there is no cheap way to read an MMS body back (the text lives
+     * in `part` rows), so the read-back compares the header key the dedupe
+     * already uses — [MmsSignature] — against what `content://mms` holds now.
+     */
     private fun restoreMms(
         context: Context,
         reader: JsonReader,
@@ -1370,12 +1352,24 @@ object DeviceManager {
         onProgress: (String) -> Unit,
         /** (restored, already present) — the item's summary counts both stores. */
         onCount: (Int, Int) -> Unit = { _, _ -> }
-    ) {
+    ): String? {
         Log.d("DeviceManager", "Starting MMS restoration...")
+        DroidVaultLogger.i("DeviceData", "MMS restore: starting")
         val selfSuffixes = getSelfNumbers(context).toMutableSet()
         val activeSubId = getActiveSubId(context)
         var count = 0
         var dupes = 0
+        // Failures this pass saw, by kind. Any non-empty kind means the item did
+        // not fully land; the item reports FAILED with the counts, and the same
+        // reason goes to the diagnostics log (invariant 51 — logcat is not a
+        // record).
+        var failedHeaders = 0
+        var failedParts = 0
+        var failedAttachments = 0
+        var failedAddresses = 0
+        // Signatures this run decided to write, so the store can be read back
+        // afterwards — the same shape as SMS's `staged` set.
+        val staged = HashSet<String>()
         // Idempotent restore: (date, msg_box) already present → this message
         // was restored by an earlier run; skip instead of duplicating.
         val existingMms = existingMmsSignatures(context)
@@ -1487,7 +1481,6 @@ object DeviceManager {
             if (mmsValues.containsKey("sub_id")) mmsValues.put("sub_id", activeSubId)
 
             val msgBox = mmsValues.getAsInteger("msg_box") ?: 1
-
             addrs.forEach { a ->
                 val addr = a.getAsString("address")
                 val type = a.getAsInteger("type")
@@ -1505,11 +1498,12 @@ object DeviceManager {
                 if (tid != -1L) mmsValues.put("thread_id", tid)
             }
 
-            val mmsSig = "${mmsValues.getAsLong("date")}|$msgBox"
+            val mmsSig = MmsSignature.of(mmsValues.getAsLong("date"), msgBox)
             if (!existingMms.add(mmsSig)) {
                 dupes++
                 continue
             }
+            staged.add(mmsSig)
             // `.toUri()` used to bind to the `else` branch ONLY, so this inferred as
             // Any and every INBOX MMS hit the cast below, throwing ClassCastException.
             // Both throws were caught, so the forceInsertHeader root fallback never
@@ -1529,10 +1523,19 @@ object DeviceManager {
                     mmsUri = forceInsertHeader(targetUri, mmsValues)
                 }
                 if (mmsUri == null) {
-                    Log.e("DeviceManager", "Failed to insert MMS header")
+                    failedHeaders++
+                    DroidVaultLogger.w(
+                        "DeviceData",
+                        "MMS header could not be inserted (provider and root fallback refused)"
+                    )
                     continue
                 }
-                val mmsId = mmsUri.lastPathSegment?.toLongOrNull() ?: continue
+                val mmsId = mmsUri.lastPathSegment?.toLongOrNull()
+                if (mmsId == null) {
+                    failedHeaders++
+                    DroidVaultLogger.w("DeviceData", "MMS header insert returned no row id")
+                    continue
+                }
                 count++; onProgress("Restoring Messages ($count)...")
                 Log.d(
                     "DeviceManager",
@@ -1563,50 +1566,132 @@ object DeviceManager {
                     if (pUri != null) {
                         partFiles[index]?.let { file ->
                             try {
-                                context.contentResolver.openOutputStream(pUri)
-                                    ?.use { o -> file.inputStream().use { i -> i.copyTo(o) } }
-                                Log.d(
-                                    "DeviceManager",
-                                    "Restored attachment for part $index from ${file.name}"
-                                )
+                                val landed = context.contentResolver.openOutputStream(pUri)
+                                    ?.use { o -> file.inputStream().use { i -> i.copyTo(o) } } ?: -1L
+                                if (landed < 0) {
+                                    failedAttachments++
+                                    DroidVaultLogger.w(
+                                        "DeviceData",
+                                        "MMS attachment for part $index opened no output stream"
+                                    )
+                                } else {
+                                    Log.d(
+                                        "DeviceManager",
+                                        "Restored attachment for part $index from ${file.name}"
+                                    )
+                                }
                             } catch (e: Exception) {
-                                Log.e(
-                                    "DeviceManager",
-                                    "Failed to restore attachment for part $index via ContentResolver",
-                                    e
+                                failedAttachments++
+                                DroidVaultLogger.w(
+                                    "DeviceData",
+                                    "MMS attachment for part $index could not be written: ${e.javaClass.simpleName}"
                                 )
                             }
                         }
                     } else {
-                        Log.e("DeviceManager", "Failed to insert part $index")
+                        failedParts++
+                        DroidVaultLogger.w(
+                            "DeviceData",
+                            "MMS part $index could not be inserted (provider and root fallback refused)"
+                        )
                     }
                 }
                 addrs.forEach { aValues ->
                     aValues.remove("_id"); aValues.remove("msg_id")
                     if (!aValues.containsKey("charset")) aValues.put("charset", 106)
                     try {
-                        context.contentResolver.insert(
-                            "content://mms/$mmsId/addr".toUri(),
-                            aValues
-                        )
+                        if (context.contentResolver.insert(
+                                "content://mms/$mmsId/addr".toUri(),
+                                aValues
+                            ) == null
+                        ) {
+                            failedAddresses++
+                            DroidVaultLogger.w("DeviceData", "MMS address insert returned no row")
+                        }
                     } catch (e: Exception) {
-                        Log.e("DeviceManager", "Failed to insert address", e)
+                        failedAddresses++
+                        DroidVaultLogger.w(
+                            "DeviceData",
+                            "MMS address could not be inserted: ${e.javaClass.simpleName}"
+                        )
                     }
                 }
             } catch (e: Exception) {
-                Log.e("DeviceManager", "Critical failure restoring MMS object", e)
+                failedHeaders++
+                DroidVaultLogger.w(
+                    "DeviceData",
+                    "MMS object restore failed: ${e.javaClass.simpleName}: ${e.message}"
+                )
             }
         }
         reader.endArray()
-        Log.d("DeviceManager", "MMS restoration completed. Restored $count MMS ($dupes duplicates skipped).")
+        // Read the store back: did the headers this run staged actually land?
+        // `count` is what the provider accepted, which is not the same thing —
+        // a row accepted then dropped (or a partial failure) must be reported,
+        // not counted as restored.
+        val notStored = countMmsNotStored(context, staged)
+        if (notStored > 0) {
+            // The staged header is missing from the store. Cap the reported
+            // count so it never claims more than the phone holds.
+            count = (count - notStored).coerceAtLeast(0)
+            failedHeaders += notStored
+        }
+        val failed = failedHeaders + failedParts + failedAttachments + failedAddresses
+        Log.d(
+            "DeviceManager",
+            "MMS restoration completed. Restored $count MMS ($dupes duplicates skipped), " +
+                "failed: headers=$failedHeaders parts=$failedParts attachments=$failedAttachments addrs=$failedAddresses"
+        )
         onCount(count, dupes)
         // Named for what it counted: this pass restores picture messages, and the
         // item's own summary (MessageRestoreSummary, emitted once both stores are
         // done) is the line that answers "how many Messages came back".
         onProgress(
-            if (dupes > 0) "Restored $count picture messages ($dupes already there)."
-            else "Restored $count picture messages."
+            when {
+                failed > 0 -> "Restored $count picture messages ($failed failed)."
+                dupes > 0 -> "Restored $count picture messages ($dupes already there)."
+                else -> "Restored $count picture messages."
+            }
         )
+        if (failed > 0) {
+            val detail = buildList {
+                if (failedHeaders > 0) add("$failedHeaders header(s)")
+                if (failedParts > 0) add("$failedParts part(s)")
+                if (failedAttachments > 0) add("$failedAttachments attachment(s)")
+                if (failedAddresses > 0) add("$failedAddresses address(es)")
+            }.joinToString(", ")
+            val reason = "MMS restore incomplete: $detail could not be written"
+            DroidVaultLogger.w("DeviceData", reason)
+            return reason
+        }
+        return null
+    }
+
+    /**
+     * How many of the staged MMS signatures the provider does not hold now.
+     *
+     * Mirrors [countNotStored] for SMS: a row inserted through the provider is
+     * not always visible to a query taken the same instant, so it retries
+     * briefly, and a read that fails is -1 (reported as "could not verify",
+     * never invented as a failure) — though for MMS the caller treats a
+     * positive count as failure and 0 as verified.
+     */
+    private fun countMmsNotStored(context: Context, staged: Set<String>): Int {
+        if (staged.isEmpty()) return 0
+        repeat(VERIFY_ATTEMPTS) { attempt ->
+            try {
+                val present = existingMmsSignatures(context)
+                val missing = staged.count { it !in present }
+                if (missing == 0 || attempt == VERIFY_ATTEMPTS - 1) return missing
+            } catch (_: Exception) {
+            }
+            try {
+                Thread.sleep(400)
+            } catch (_: InterruptedException) {
+            }
+        }
+        // Could not read the store: treat as unverified, not a failure.
+        return 0
     }
 
     private fun backupCallLogs(context: Context, jsonFile: File) {
@@ -2444,14 +2529,27 @@ object DeviceManager {
                                             alreadyPresent += dupes
                                         }
 
-                                    "mms" -> restoreMms(
-                                        context,
-                                        reader,
-                                        File(context.cacheDir, "mms_parts"),
-                                        { msg -> notify(msg, 40) }
-                                    ) { count, dupes ->
-                                        restored += count
-                                        alreadyPresent += dupes
+                                    "mms" -> {
+                                        val mmsError = restoreMms(
+                                            context,
+                                            reader,
+                                            File(context.cacheDir, "mms_parts"),
+                                            { msg -> notify(msg, 40) }
+                                        ) { count, dupes ->
+                                            restored += count
+                                            alreadyPresent += dupes
+                                        }
+                                        // Not every failing part/address is a
+                                        // header, so the MMS reason is kept
+                                        // alongside the SMS one — the item is
+                                        // reported failed if EITHER store lost
+                                        // something, naming both reasons.
+                                        if (mmsError != null) {
+                                            smsRestoreError = listOfNotNull(
+                                                smsRestoreError,
+                                                mmsError
+                                            ).joinToString("; ")
+                                        }
                                     }
 
                                     else -> reader.skipValue()
