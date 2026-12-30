@@ -2,6 +2,7 @@ package com.phoenix.droidvault.ui.screens
 
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +59,8 @@ import com.phoenix.droidvault.ui.components.DvButton
 import com.phoenix.droidvault.ui.components.DvIconBadge
 import com.phoenix.droidvault.ui.components.ExportConfirmSheet
 import com.phoenix.droidvault.ui.components.ImportConfirmSheet
+import com.phoenix.droidvault.ui.components.dvEnter
+import com.phoenix.droidvault.ui.theme.DvMotion
 import com.phoenix.droidvault.ui.components.InfoBlock
 import com.phoenix.droidvault.ui.theme.DvRole
 import com.phoenix.droidvault.ui.theme.dvAccent
@@ -651,8 +654,24 @@ private fun ImportProgressPanel(
     val speed = rate?.let { TransferProgress.Estimate.rateLabel(it, totalBytes) }
     val determinate = transfer.percent in 0..100
 
+    // Progress reports arrive in bursts (whole files, whole apps), and both
+    // the bar and the number rendered the burst raw — the percentage
+    // jumped in visible leaps and the bar stepped. Easing both toward the
+    // latest report makes the panel breathe between reports without ever
+    // claiming a position the run has not reached: the animation is a lag
+    // behind the truth, never ahead of it.
+    val easedFraction by animateFloatAsState(
+        targetValue = if (determinate) transfer.percent.coerceIn(0, 100) / 100f else 0f,
+        animationSpec = DvMotion.settle(DvMotion.standard),
+        label = "import_progress"
+    )
+    val easedPercent = (easedFraction * 100f).toInt()
+
     Column(
         modifier = Modifier
+            // The panel appears the moment the import starts; it fades up
+            // like every other arriving surface rather than cutting in.
+            .dvEnter()
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
@@ -683,7 +702,7 @@ private fun ImportProgressPanel(
             if (determinate) {
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    "${transfer.percent}%",
+                    "$easedPercent%",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -693,7 +712,7 @@ private fun ImportProgressPanel(
         Spacer(Modifier.height(10.dp))
         if (determinate) {
             LinearProgressIndicator(
-                progress = { (transfer.percent.coerceIn(0, 100)) / 100f },
+                progress = { easedFraction },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp)

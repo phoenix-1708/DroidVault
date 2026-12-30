@@ -1,5 +1,8 @@
 package com.phoenix.droidvault.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.material3.Button
@@ -7,8 +10,13 @@ import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import com.phoenix.droidvault.ui.theme.DvMotion
+import com.phoenix.droidvault.ui.theme.rememberDvHaptics
 
 /**
  * The app's action button.
@@ -44,6 +52,18 @@ import androidx.compose.ui.graphics.Shape
  * The `colors` parameter is still there for the two buttons that are NOT the
  * app's accent — the destructive confirmations, which wear the error role, so
  * the only saturated thing on screen is the thing that destroys.
+ *
+ * ## Press feedback lives HERE, not at call sites
+ *
+ * Every action button in the app now answers the finger twice — a 3% press
+ * scale on a settling spring and one [DvHaptics](com.phoenix.droidvault.ui.theme.DvHaptics)
+ * tap — because "the app confirms my tap" is one rule, not sixty-nine
+ * decisions. That is also why it is inside this component: `MenuCard` already
+ * carried exactly this press-scale, open-coded; the button was the one control
+ * every screen had that still popped on tap. A disabled button confirms
+ * nothing: the spring only dips while pressed AND enabled, and the platform
+ * never invokes [onClick] for a disabled button, so the haptic cannot fire
+ * from a control that refuses the tap.
  */
 @Composable
 fun DvButton(
@@ -55,13 +75,28 @@ fun DvButton(
     colors: ButtonColors = tonalButtonColors(),
     content: @Composable RowScope.() -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.97f else 1f,
+        animationSpec = DvMotion.Springs.settle(),
+        label = "DvButtonPress"
+    )
+    val haptics = rememberDvHaptics()
     Button(
-        onClick = onClick,
-        modifier = modifier,
+        onClick = {
+            haptics.tap()
+            onClick()
+        },
+        modifier = modifier.graphicsLayer {
+            scaleX = pressScale
+            scaleY = pressScale
+        },
         enabled = enabled,
         shape = shape,
         contentPadding = contentPadding,
         colors = colors,
+        interactionSource = interactionSource,
         content = content
     )
 }

@@ -208,13 +208,13 @@ Scheduled runs that execute **headlessly**, with the app closed.
 | **Language** | Kotlin `2.4.10` · Rust `edition 2024`, `panic = "abort"` |
 | **Build** | Gradle `9.7.0`, AGP `9.3.2`, JDK 17 bytecode on JDK 21+ |
 | **SDK** | `compileSdk`/`targetSdk` **37**, `minSdk` **29** (Android 10) |
-| **Root** | [libsu](https://github.com/topjohnwu/libsu) `6.0.0` |
+| **Root** | [libsu](https://github.com/topjohnwu/libsu) `6.0.0` (pinned to its commit SHA) |
 | **Scheduling** | WorkManager `2.10.0` |
 | **Compression** | `zapdos` — a zstd fork; see [Credits](#-credits) |
 | **Native targets** | Engine cross-compiled for `arm64-v8a`, `armeabi-v7a`, `x86_64`; release APKs are split and ship `arm64-v8a` and `armeabi-v7a` |
 
-Roughly **50k lines of Kotlin**, **10k of Rust**, and **1,033 tests**
-(899 Kotlin + 134 Rust) run on every release.
+Roughly **50k lines of Kotlin**, **10k of Rust**, and **1,056 tests**
+(920 Kotlin + 136 Rust) run on every release.
 
 ---
 

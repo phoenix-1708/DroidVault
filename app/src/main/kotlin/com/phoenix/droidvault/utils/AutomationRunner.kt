@@ -244,11 +244,7 @@ object AutomationRunner {
         )
     }
 
-    fun resolveSavedPath(context: Context): String {
-        val prefs = context.getSharedPreferences("droidvault_prefs", Context.MODE_PRIVATE)
-        return prefs.getString("base_path", SettingsManager.getDefaultPath())
-            ?: SettingsManager.getDefaultPath()
-    }
+    fun resolveSavedPath(context: Context): String = AppPrefs.basePath(context)
 
     /**
      * Shared execution core used by manual runs and the scheduler worker.

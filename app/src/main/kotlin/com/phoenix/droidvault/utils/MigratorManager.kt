@@ -103,7 +103,20 @@ object MigratorManager {
             Shell.cmd("cat -- ${ShellQuote.q(trashManifest(vaultPath))} 2>/dev/null").exec().out
                 .joinToString("\n")
         }.getOrDefault("")
-        return Trash.decode(out)
+        val batches = Trash.decode(out)
+        // Enforce the 7-day promise on READ, not only on write. moveToTrash
+        // purges expired batches after every move, but a batch that expires
+        // while the app is closed — or when nothing new is ever deleted — sat
+        // in .trash forever: the index still listed it, TrashCard still
+        // promised "recoverable for 7 days", and the space it held was never
+        // reclaimed. Reading is the moment every trash screen passes through,
+        // so expiry is enforced here and the stale batches are simply gone.
+        val expired = Trash.expiredBatchIds(batches, System.currentTimeMillis())
+        if (expired.isNotEmpty()) {
+            expired.forEach { stale -> purgeTrashBatch(context, vaultPath, stale) }
+            return batches.filterNot { it.id in expired }
+        }
+        return batches
     }
 
     private fun saveTrash(context: Context, vaultPath: String, batches: List<Trash.Batch>): Boolean {

@@ -10,7 +10,11 @@ composeBom = "2026.08.00"
 coilCompose = "2.7.0"
 kotlinxCoroutinesAndroid = "1.11.0"
 workRuntimeKtx = "2.10.0"
-libsu = "6.0.0"
+# Pinned to the COMMIT SHA of the libsu `6.0.0` tag, not the tag name: a tag
+# can be moved or deleted on JitPack's upstream without anything changing here,
+# and a floating ref in a root-shell dependency is a supply-chain hole. Resolves
+# via JitPack exactly like the tag did (see docs/STABILITY.md release checklist).
+libsu = "8c3e80ffe466b89ff875471e542d77e6a1b480c5"
 materialColorUtilities = "6.0.0"
 coreSplashscreen = "1.2.0"
 junit = "4.13.2"

@@ -82,8 +82,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -156,11 +154,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _flashActions = MutableStateFlow<List<FlashAction>>(emptyList())
     val flashActions: StateFlow<List<FlashAction>> = _flashActions.asStateFlow()
 
-    private val prefs = application.getSharedPreferences("droidvault_prefs", Context.MODE_PRIVATE)
+    // The settings FILE handle, for this class's own view-state keys (theme,
+    // accent, last tab). Shared settings keys go through AppPrefs — see the
+    // repository's docs for what belongs where.
+    private val prefs = com.phoenix.droidvault.utils.AppPrefs.prefs(application)
 
     private val _savedPath = MutableStateFlow(
-        prefs.getString("base_path", SettingsManager.getDefaultPath())
-            ?: SettingsManager.getDefaultPath()
+        com.phoenix.droidvault.utils.AppPrefs.basePath(application)
     )
     val savedPath: StateFlow<String> = _savedPath.asStateFlow()
 
@@ -2061,9 +2061,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // reachable mid-run (a device-data run leaves migratorMode at MENU
             // and the gear live), so without this the backup's own directory
             // gets pulled out from under it. Refuse like deleteDeviceBackups.
-            val busyHolder = com.phoenix.droidvault.utils.RunCoordinator.currentOwner
-            if (com.phoenix.droidvault.utils.RunCoordinator.isBusy) {
-                val holder = busyHolder ?: "another operation"
+            //
+            // ACQUIRE, not merely read. This used to check `isBusy` and then
+            // proceed anyway — the exact window deleteDeviceBackups and
+            // deleteArchivedFolders were fixed for: a scheduled run could take
+            // the gate between the check and the `mv`, and the move would pull
+            // the vault out from under the engine that was streaming it.
+            if (!com.phoenix.droidvault.utils.RunCoordinator.tryAcquire("vault:move")) {
+                val holder = com.phoenix.droidvault.utils.RunCoordinator.currentOwner ?: "another operation"
                 withContext(Dispatchers.Main) {
                     getApplication<Application>().safeToast(
                         "Cannot move the vault while $holder is running — try again when it finishes",
@@ -2073,7 +2078,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return@launch
             }
-
+            try {
             val moved = try {
                 ShellQuote.requireAbsPath(destination)
                 if (oldPath == destination) {
@@ -2085,7 +2090,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     Shell.cmd(
                         "mkdir -p ${ShellQuote.q(destination)} && touch $marker && [ -f $marker ]"
                     ).exec().isSuccess.also { ok ->
-                        if (ok) prefs.edit { putString("base_path", destination) }
+                        if (ok) com.phoenix.droidvault.utils.AppPrefs.setBasePath(getApplication<Application>(), destination)
                     }
                 } else {
                     SettingsManager.migrateFolder(oldPath, destination, prefs)
@@ -2129,6 +2134,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshPathBoundState()
             updateStorageInfo()
             withContext(Dispatchers.Main) { onResult(true) }
+            } finally {
+                // Only this path releases: it is the only one that acquired.
+                com.phoenix.droidvault.utils.RunCoordinator.release()
+            }
         }
     }
 
@@ -3184,14 +3193,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Last split choice, so the dialog opens where the user left it. */
     var splitChoice: Int
-        get() = getApplication<Application>()
-            .getSharedPreferences("droidvault_transfer_prefs", Context.MODE_PRIVATE)
-            .getInt("split_choice", 0)
+        get() = com.phoenix.droidvault.utils.AppPrefs.transferSplitChoice(getApplication())
             .coerceIn(splitOptions.indices)
         set(value) {
-            getApplication<Application>()
-                .getSharedPreferences("droidvault_transfer_prefs", Context.MODE_PRIVATE)
-                .edit().putInt("split_choice", value.coerceIn(splitOptions.indices)).apply()
+            com.phoenix.droidvault.utils.AppPrefs.setTransferSplitChoice(
+                getApplication(),
+                value.coerceIn(splitOptions.indices)
+            )
         }
 
     /**
@@ -4627,6 +4635,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.value = state.copy(pendingDebloatConfirm = false)
         }
 
+        // A backup previews itself before it starts. The engine re-packs only
+        // what changed, so "what will this run write?" is answerable up front —
+        // and a run whose every part is already current deserves to SAY so
+        // instead of spinning to a quiet "Completed". Same shape as the
+        // permanent-debloat gate above: set the flag, return; the confirm
+        // re-enters with the flag true, the gate clears it, and the run starts.
+        // Scheduled runs go through AutomationRunner and never see this gate.
+        if (state.migratorMode == MigratorMode.BACKUP_APPS && !state.pendingBackupPreview) {
+            _uiState.value = state.copy(pendingBackupPreview = true)
+            return
+        }
+        if (state.pendingBackupPreview) {
+            _uiState.value = state.copy(pendingBackupPreview = false)
+        }
+
         // A restore reads archives back. If we already know an archive is
         // unreadable, refuse NOW with the reason rather than half-restoring an
         // app and leaving it in a state neither the app nor the user expects.
@@ -4769,11 +4792,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 viewModelScope.launch(Dispatchers.IO) {
                     try {
                         val app = getApplication<Application>()
-                        val path = app.getSharedPreferences("droidvault_prefs", Context.MODE_PRIVATE)
-                            .getString(
-                                "base_path",
-                                SettingsManager.getDefaultPath()
-                            ) ?: SettingsManager.getDefaultPath()
+                        val path = com.phoenix.droidvault.utils.AppPrefs.basePath(app)
                         // automation-state.json is the PRIMARY store — mutations
                         // already keep it written; sync defensively after runs.
                         com.phoenix.droidvault.utils.AutomationStore.syncPrimaryStateFile(app)
@@ -4943,6 +4962,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun confirmPermanentDebloat() {
         _uiState.update { it.copy(pendingDebloatConfirm = false) }
         runDynamicOperation(confirmedPermanentDebloat = true)
+    }
+
+    /** Cancel the backup preview dialog. The run never started. */
+    fun dismissBackupPreview() {
+        _uiState.update { it.copy(pendingBackupPreview = false) }
+    }
+
+    /**
+     * Start the previewed backup. Does NOT clear the flag here: the gate in
+     * [runDynamicOperation] consumes it on the second pass, the same way the
+     * debloat gate does — clearing it in both places would re-arm the prompt
+     * and loop.
+     */
+    fun confirmBackupPreview() {
+        runDynamicOperation()
     }
 
     fun setLabelFilter(labelId: String?) {

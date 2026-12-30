@@ -1,5 +1,11 @@
 package com.phoenix.droidvault.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material3.AlertDialog
@@ -34,9 +39,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.phoenix.droidvault.ui.theme.DvMotion
 import com.phoenix.droidvault.models.DeviceArchiveHealth
 import com.phoenix.droidvault.models.DeviceArchiveRead
 import com.phoenix.droidvault.models.DeviceArchiveRow
@@ -151,13 +158,30 @@ fun DeviceDataCard(
                     )
                 }
                 IconButton(onClick = { expanded = !expanded }) {
+                    // One glyph that TURNS, rather than two glyphs that swap:
+                    // the swap was a teleport of the arrow's meaning, the turn
+                    // is the finger's own gesture drawn back at it.
+                    val chevronAngle by animateFloatAsState(
+                        targetValue = if (expanded) 180f else 0f,
+                        animationSpec = DvMotion.settle(DvMotion.standard),
+                        label = "device_data_chevron"
+                    )
                     Icon(
-                        if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (expanded) "Collapse" else "Expand"
+                        Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Collapse" else "Expand",
+                        modifier = Modifier.graphicsLayer { rotationZ = chevronAngle }
                     )
                 }
             }
-            if (expanded) {
+            // The rows ARRIVE and LEAVE with the card growing and shrinking.
+            // A bare `if (expanded)` cut seven rows in on one frame.
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(DvMotion.settle(DvMotion.standard)) +
+                    expandVertically(DvMotion.settle(DvMotion.emphasised)),
+                exit = fadeOut(DvMotion.settle(DvMotion.quick)) +
+                    shrinkVertically(DvMotion.settle(DvMotion.quick))
+            ) {
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp))
                 rows.forEach { row ->
                     DeviceArchiveRowView(

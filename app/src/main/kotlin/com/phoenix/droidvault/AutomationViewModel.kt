@@ -155,9 +155,9 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
         // Fire the same reaction when the persisted base_path changes under
         // us (Settings move, onboarding pick) — main-process prefs listener.
         try {
-            getApplication<Application>().getSharedPreferences("droidvault_prefs", android.content.Context.MODE_PRIVATE)
+            com.phoenix.droidvault.utils.AppPrefs.prefs(getApplication())
                 .registerOnSharedPreferenceChangeListener { _, key ->
-                    if (key == "base_path") onBasePathChanged()
+                    if (key == com.phoenix.droidvault.utils.AppPrefs.KEY_BASE_PATH) onBasePathChanged()
                 }
         } catch (_: Exception) {
         }
@@ -1554,13 +1554,8 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
      * reads the same prefs for the engine and the restore list — keep them
      * identical if either changes.
      */
-    private fun savedPathOf(app: Application): String {
-        val prefs = app.getSharedPreferences("droidvault_prefs", android.content.Context.MODE_PRIVATE)
-        return prefs.getString(
-            "base_path",
-            com.phoenix.droidvault.utils.SettingsManager.getDefaultPath()
-        ) ?: com.phoenix.droidvault.utils.SettingsManager.getDefaultPath()
-    }    /**
+    private fun savedPathOf(app: Application): String =
+        com.phoenix.droidvault.utils.AppPrefs.basePath(app)    /**
      * Fresh-install recovery: offer the folder's automation state backup when
      * the local store is empty AND the saved document actually holds rows.
      * The decision (row-count gate + per-file skip memory) lives in
@@ -1584,9 +1579,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
                     AutomationStore.listSchedules(app).isNotEmpty()
                 val info = if (hasData) null else AutomationSnapshot.readStateBackup(app, path)
                 val fileRows = if (info == null) 0 else AutomationStore.stateFileRowCount(path)
-                val prefs = app.getSharedPreferences("droidvault_prefs", android.content.Context.MODE_PRIVATE)
-                val declinedKey = "state_offer_declined"
-                val declined = prefs.getString(declinedKey, null)
+                val declined = com.phoenix.droidvault.utils.AppPrefs.stateOfferDeclined(app)
                 val offer = info != null && AutomationSnapshot.shouldOfferRestore(
                     fileRows = fileRows,
                     localHasData = hasData,
@@ -1610,10 +1603,10 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
      */
     fun dismissStateBackup() {
         val info = _uiState.value.foundStateBackup ?: return
-        getApplication<Application>().getSharedPreferences("droidvault_prefs", android.content.Context.MODE_PRIVATE)
-            .edit()
-            .putString("state_offer_declined", "${info.path}|${info.modifiedAt}")
-            .apply()
+        com.phoenix.droidvault.utils.AppPrefs.setStateOfferDeclined(
+            getApplication(),
+            "${info.path}|${info.modifiedAt}"
+        )
         _uiState.update { it.copy(foundStateBackup = null) }
     }
 
@@ -1633,8 +1626,7 @@ class AutomationViewModel(application: Application) : AndroidViewModel(applicati
             withContext(Dispatchers.Main) {
                 // A successful restore is a YES for this file — clear any
                 // stale skip marker so its identity is no longer declined.
-                app.getSharedPreferences("droidvault_prefs", android.content.Context.MODE_PRIVATE)
-                    .edit().remove("state_offer_declined").apply()
+                com.phoenix.droidvault.utils.AppPrefs.clearStateOfferDeclined(app)
                 _uiState.update { it.copy(foundStateBackup = null) }
             }
         }

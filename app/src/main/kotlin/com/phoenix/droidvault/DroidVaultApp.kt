@@ -83,9 +83,7 @@ class DroidVaultApp : Application() {
             //
             // AFTER the move above: renaming the old folder's archives on the
             // way would be a rename of files that are about to be moved.
-            val vault = getSharedPreferences("droidvault_prefs", MODE_PRIVATE)
-                .getString("base_path", com.phoenix.droidvault.utils.SettingsManager.getDefaultPath())
-                .orEmpty()
+            val vault = com.phoenix.droidvault.utils.AppPrefs.basePath(this@DroidVaultApp)
             VaultExtensionMigration.run(this@DroidVaultApp, vault)
         }
         // Folder backup sources: one process-wide list for Settings, Migrate

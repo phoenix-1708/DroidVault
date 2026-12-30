@@ -1,5 +1,6 @@
 package com.phoenix.droidvault.ui.screens
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -76,7 +77,13 @@ fun VerificationDialog(
         },
         title = { Text(if (running) "Verifying backups" else "Backup health") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                // The body swaps spinner -> verdict when the run finishes and
+                // grows as findings are listed; the dialog resizes with the
+                // content instead of snapping between the two shapes.
+                modifier = Modifier.animateContentSize(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 when {
                     running -> Text(
                         "Reading every archive back to confirm it can be restored. " +

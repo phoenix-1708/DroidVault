@@ -34,10 +34,13 @@ switches calling `MainViewModel.setFastInstallAllowed/setSsaidRestoreAllowed/set
 
 ## Split in progress
 - `FlashOps` created — a validated facade over `FlashManager` and the shell.
-- Preferences are still read directly from `SharedPreferences` at the call sites; there is no repository layer to migrate to.
+- Preferences: `AppPrefs` (`utils/AppPrefs.kt`) is now the repository for the shared settings files (`droidvault_prefs`: vault path, state-offer marker; `droidvault_transfer_prefs`: split choice). Every cross-class reader/writer of `base_path` and the state markers goes through it. Deliberate remainders: `SettingsManager.migrateFolder`/`autoDetectFolder` (receive the prefs handle as a parameter from onboarding), `LegacyMigration` (one-shot upgrade code), and the view-state keys only `MainViewModel` reads (theme, accent, last tab). Domain stores (`AutomationStore`, `BackupFolderStore`, `VaultVerdictStore`, …) own their own files and stay repositories for their slices.
+
+## Known gaps (accepted)
+- Backups are stored **unencrypted** on disk (SHA-256 sidecars are integrity, not confidentiality). Decision 2026-09-12: passphrase-based at-rest encryption (engine-side AEAD) is deferred — revisit if backups start leaving the device routinely. If added later: engine-side ChaCha20-Poly1305 with an RFC-vector-verified KDF, passphrase held only for the run, and a documented no-recovery story.
 
 ## Release checklist
 - [ ] Tests pass: `sh gradlew testDebugUnitTest` and `cd engine && cargo test`
 - [ ] Bump `versionCode` in `app/build.gradle.kts` on every release (backend engine version gate in `BackendInstaller` compares it).
 - [ ] Coil2 (`io.coil-kt:coil-compose:2.7.0`) kept intentionally; Coil3 migration (`io.coil-kt.coil3:coil-compose:3.6.x`, `coil.compose` -> `coil3.compose`) is a separate UI-regression task.
-- [ ] `libsu 6.0.0` resolves through JitPack (see `settings.gradle.kts`): pin a commit SHA and enable dependency verification before calling the dependency set stable.
+- [x] `libsu 6.0.0` — pinned to the tag's commit SHA (`8c3e80ffe466b89ff875471e542d77e6a1b480c5`) in `gradle/libs.versions.toml` instead of the floating tag name; JitPack resolves it identically. Remaining step for a hardened release: enable Gradle dependency verification (`gradle/verification-metadata.xml`).

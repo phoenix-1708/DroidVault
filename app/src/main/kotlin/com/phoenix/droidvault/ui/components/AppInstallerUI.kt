@@ -1,5 +1,7 @@
 package com.phoenix.droidvault.ui.components
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +37,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,9 +50,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.phoenix.droidvault.models.AppInstallInfo
+import com.phoenix.droidvault.ui.theme.DvMotion
 import com.phoenix.droidvault.ui.theme.DvRole
 import com.phoenix.droidvault.ui.theme.dvAccent
-import com.phoenix.droidvault.ui.components.DvButton
 import coil.compose.AsyncImage
 
 @Composable
@@ -305,7 +310,28 @@ fun BatchInstallerBody(
             }
             Spacer(Modifier.height(20.dp))
 
+            // The bar used to be an indeterminate slab that never moved: a run
+            // of seventeen APKs showed the same width at minute one and minute
+            // nine. The run knows exactly how many of the selected apps have
+            // reached a terminal status (Done or Error), so the bar says so —
+            // and eases between bursts, because install completions arrive
+            // whole, not smooth.
+            val selectedApps = apps.filter { it.isSelected && it.isAnalysisComplete }
+            val finishedCount by remember(selectedApps) {
+                derivedStateOf {
+                    selectedApps.count { it.status == "Done" || it.status == "Error" }
+                }
+            }
+            val fraction = if (selectedApps.isEmpty()) 0f else {
+                finishedCount.toFloat() / selectedApps.size
+            }
+            val animatedFraction by animateFloatAsState(
+                targetValue = fraction,
+                animationSpec = DvMotion.settle(DvMotion.standard),
+                label = "batch_install_progress"
+            )
             LinearProgressIndicator(
+                progress = { animatedFraction },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(8.dp)
@@ -316,7 +342,18 @@ fun BatchInstallerBody(
 
             Spacer(Modifier.height(8.dp))
             Text(
-                currentStep,
+                // The step text plus the count the bar now draws: "which one"
+                // and "how far" are two questions, and the step only answers
+                // the first.
+                if (selectedApps.isEmpty()) {
+                    currentStep
+                } else {
+                    currentStep + "  ·  " +
+                        com.phoenix.droidvault.models.AppParts.count(
+                            finishedCount,
+                            "app"
+                        ) + " of " + selectedApps.size
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
@@ -330,8 +367,12 @@ fun BatchInstallerBody(
             val successCount = finalApps.count { it.status == "Done" }
 
             Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
+                // The body swaps running -> result on the last install; the
+                // dialog resizes with it instead of snapping.
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 if (errorCount > 0) {
                     Icon(

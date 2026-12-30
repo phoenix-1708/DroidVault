@@ -1,5 +1,6 @@
 package com.phoenix.droidvault.ui.screens
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.phoenix.droidvault.models.Trash
+import com.phoenix.droidvault.ui.components.dvEnter
 import com.phoenix.droidvault.ui.theme.DvRole
 import com.phoenix.droidvault.ui.theme.dvAccent
 import java.util.Locale
@@ -76,6 +78,10 @@ fun TrashCard(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier
             .fillMaxWidth()
+            // The card appears the moment a delete lands — the one moment the
+            // user is watching for confirmation that the delete was reversible.
+            // It should fade up, not pop.
+            .dvEnter()
             .padding(horizontal = 16.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onOpen)
@@ -142,7 +148,13 @@ fun TrashDialog(
         icon = { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null) },
         title = { Text("Recently deleted") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                // Purging a batch removes its row from this list; without this
+                // the dialog snaps to its new size a frame before the row
+                // disappears. One modifier keeps the shrink honest.
+                modifier = Modifier.animateContentSize(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     "Deleted backups are moved, not erased. Put them back, or empty " +
                             "the trash to free the space for good.",

@@ -1,5 +1,7 @@
 package com.phoenix.droidvault.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -46,8 +49,10 @@ import androidx.compose.ui.unit.dp
 import com.phoenix.droidvault.ui.components.DvButton
 import com.phoenix.droidvault.ui.theme.AccentContrast
 import com.phoenix.droidvault.ui.theme.AccentSeed
+import com.phoenix.droidvault.ui.theme.DvMotion
 import com.phoenix.droidvault.ui.theme.MaterialFamily
 import com.phoenix.droidvault.ui.theme.MaterialPalette
+import com.phoenix.droidvault.ui.theme.rememberDvHaptics
 import com.phoenix.droidvault.ui.theme.accentColor
 import com.phoenix.droidvault.ui.theme.hex
 import com.phoenix.droidvault.ui.theme.accentColorScheme
@@ -313,10 +318,37 @@ private fun Swatch(
     label: String,
     onClick: () -> Unit
 ) {
+    // The selection answer is animated because THIS screen is the one place
+    // where a tap changes the whole app's colours a frame later: an instant
+    // tick inside a swatch beside a whole-app colour change made the picker
+    // feel like two apps. The tick springs in (the one deliberate overshoot
+    // in the app — a colour being placed, not read), and the ring fades
+    // instead of appearing, so deselection does not blink either.
+    val haptics = rememberDvHaptics()
+    val ringColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            Color.Transparent
+        },
+        animationSpec = DvMotion.settle(DvMotion.quick),
+        label = "swatch_ring"
+    )
+    val checkScale by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = DvMotion.Springs.overshoot(),
+        label = "swatch_check"
+    )
     Box(
         modifier = Modifier
             .size(48.dp)
-            .clickable(onClickLabel = label, onClick = onClick)
+            .clickable(
+                onClickLabel = label,
+                onClick = {
+                    haptics.tap()
+                    onClick()
+                }
+            )
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center
     ) {
@@ -325,23 +357,21 @@ private fun Swatch(
                 .size(40.dp)
                 .clip(CircleShape)
                 .background(color)
-                .then(
-                    if (selected) {
-                        Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                    } else {
-                        Modifier
-                    }
-                ),
+                .border(3.dp, ringColor, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            if (selected) {
-                Icon(
-                    Icons.Default.Check,
-                    contentDescription = null,
-                    tint = Color.Black.copy(alpha = 0.65f),
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+            Icon(
+                Icons.Default.Check,
+                contentDescription = null,
+                tint = Color.Black.copy(alpha = 0.65f),
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer {
+                        scaleX = checkScale
+                        scaleY = checkScale
+                        alpha = checkScale
+                    }
+            )
         }
     }
 }

@@ -202,6 +202,15 @@ data class AppState(
     // action that is not undoable from inside Droid Vault, so it is confirmed
     // rather than run on a single tap like every other mode.
     val pendingDebloatConfirm: Boolean = false,
+
+    /**
+     * A backup run is waiting on its preview confirmation. The engine skips
+     * unchanged parts, so what a run will actually write is knowable BEFORE it
+     * starts — the dialog shows changed vs up-to-date counts and the estimated
+     * write cost, then [com.phoenix.droidvault.MainViewModel.confirmBackupPreview]
+     * re-enters the run with this flag already true so the gate passes once.
+     */
+    val pendingBackupPreview: Boolean = false,
     val showPartialSystemApps: Boolean = false,
     val allowFastInstall: Boolean = false,
     val allowSsaidRestore: Boolean = false,

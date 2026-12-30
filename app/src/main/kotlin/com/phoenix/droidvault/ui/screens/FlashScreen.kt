@@ -224,7 +224,7 @@ fun FlashTab(
                             .padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
                     } else {
                         LazyColumn(modifier = Modifier.heightIn(max = 400.dp)) {
-                            items(filteredPartitions) { part ->
+                            items(filteredPartitions, key = { it }) { part ->
                                 val isSelected = selectedBackupPartitions.contains(part)
                                 Row(
                                     modifier = Modifier
@@ -327,7 +327,7 @@ fun FlashTab(
                             )
                         } else {
                             LazyColumn(modifier = Modifier.heightIn(max = 400.dp)) {
-                                items(backedUpImages) { img ->
+                                items(backedUpImages, key = { it }) { img ->
                                     val isSelected = selectedPartition == img
                                     Row(
                                         modifier = Modifier
@@ -404,7 +404,7 @@ fun FlashTab(
                         val filteredPartitions = allPartitions.filter { it.contains(partitionSearchQuery, ignoreCase = true) }
 
                         LazyColumn(modifier = Modifier.heightIn(max = 350.dp)) {
-                            items(filteredPartitions) { part ->
+                            items(filteredPartitions, key = { it }) { part ->
                                 val isSelected = selectedPartition == part
                                 Row(
                                     modifier = Modifier

@@ -66,6 +66,10 @@ fun DvEmptyState(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            // An empty state that simply IS there between frames reads as a
+            // rendering fault; one that fades up reads as an answer. Same
+            // entrance vocabulary as every other arriving surface.
+            .dvEnter()
             .padding(vertical = 40.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

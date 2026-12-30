@@ -1361,7 +1361,9 @@ fun OnboardingWizard(viewModel: MainViewModel) {
     val scope = rememberCoroutineScope()
     var isPopping by remember { mutableStateOf(false) }
 
-    var hasAttemptedAutoDetect by remember { mutableStateOf(false) }
+    // Saveable like `step`: a rotation mid-onboarding must not re-arm the
+    // auto-detect retry the user already spent.
+    var hasAttemptedAutoDetect by rememberSaveable { mutableStateOf(false) }
 
     val triggerBackNavigation = {
         if (!isPopping) {
@@ -1446,6 +1448,22 @@ fun OnboardingWizard(viewModel: MainViewModel) {
         }
     }
 
+    // The permission batch is requested ONCE per onboarding, not once per
+    // visit to step 1. `AnimatedContent` keys its content by `targetState`,
+    // so walking Back from step 2 disposes the step-1 composition and walking
+    // Forward again makes `LaunchedEffect(Unit) { requestInitialPermissions() }`
+    // a NEW effect — re-raising the SMS / call-log / contacts prompts the
+    // platform has usually stopped showing (a second denial of a runtime
+    // permission is silent, and the third makes it permanent). The flag is
+    // saveable so a rotation does not re-ask either.
+    var permissionsRequested by rememberSaveable { mutableStateOf(false) }
+    val requestInitialPermissionsOnce = {
+        if (!permissionsRequested) {
+            permissionsRequested = true
+            requestInitialPermissions()
+        }
+    }
+
     Box(modifier = Modifier
         .fillMaxSize()
         .background(MaterialTheme.colorScheme.background)
@@ -1489,7 +1507,7 @@ fun OnboardingWizard(viewModel: MainViewModel) {
                         viewModel = viewModel,
                         onNext = { step = it },
                         launcher = launcher,
-                        requestInitialPermissions = requestInitialPermissions,
+                        requestInitialPermissions = requestInitialPermissionsOnce,
                         createDefaultFolder = createDefault,
                         hasAttemptedAutoDetect = hasAttemptedAutoDetect,
                         onSetAttemptedAutoDetect = { hasAttemptedAutoDetect = true },

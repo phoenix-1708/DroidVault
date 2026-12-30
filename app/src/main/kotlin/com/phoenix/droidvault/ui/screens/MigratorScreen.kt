@@ -71,7 +71,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.SearchOff
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DoneAll
@@ -2285,6 +2284,32 @@ fun MigratorActionScreen(
                                 }
                             }
 
+                        // One-tap check after a restore. This panel is where a
+                        // restore lands, and "did that actually put readable
+                        // backups back?" is the question right after it. This
+                        // screen composes VerificationDialog, so — same rule as
+                        // the Verify chip above — the screen that starts a check
+                        // opens its own dialog.
+                        if (isCompleted && !showError &&
+                            appState.migratorMode == MigratorMode.RESTORE_APPS &&
+                            !isVerifying
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    viewModel.showVerificationDialog()
+                                    viewModel.verifyVault(deviceData = false)
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.VerifiedUser,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Verify backups")
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(12.dp))
 
                         if (progressState.progress in 0..100) {
@@ -2521,6 +2546,69 @@ fun MigratorActionScreen(
             },
             dismissButton = {
                 TextButton(onClick = { viewModel.dismissDebloatConfirm() }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // The backup preview. The engine skips parts whose recorded size matches
+    // the live one, so the screen can say what this run will REALLY write —
+    // counts computed with the same ChangeDetection predicates the run uses,
+    // never a second opinion of its own.
+    if (appState.pendingBackupPreview) {
+        val backupParts = appState.globalComponents
+        // "Changed" is asked of the three SIZE-BEARING parts only. Permissions
+        // and the Android ID are rewritten on every run by design, so counting
+        // them would mark every app changed and the number would say nothing.
+        val dataParts = setOf(
+            com.phoenix.droidvault.models.AppParts.APP,
+            com.phoenix.droidvault.models.AppParts.DATA,
+            com.phoenix.droidvault.models.AppParts.MEDIA
+        )
+        val previewSelected = appList.filter {
+            it.isSelected &&
+                com.phoenix.droidvault.models.isShownInMigrator(it, appState)
+        }
+        val previewChanged =
+            previewSelected.count { !com.phoenix.droidvault.models.ChangeDetection.isUpToDate(it, dataParts) }
+        val previewEstimateKb =
+            previewSelected.sumOf { com.phoenix.droidvault.models.ChangeDetection.writeEstimateKb(backupParts, it) }
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissBackupPreview() },
+            title = { Text("Back up apps") },
+            text = {
+                val countText = com.phoenix.droidvault.models.AppParts.count(previewSelected.size, "app")
+                Text(
+                    when {
+                        previewSelected.isEmpty() ->
+                            "No apps are selected."
+                        previewChanged == 0 ->
+                            "$countText selected and every archive is already up to date — " +
+                                "the run only rewrites permissions and the Android ID."
+                        else ->
+                            "$countText selected: " +
+                                com.phoenix.droidvault.models.AppParts.count(previewChanged, "app") +
+                                " changed since their last backup, " +
+                                com.phoenix.droidvault.models.AppParts.count(
+                                    previewSelected.size - previewChanged,
+                                    "app"
+                                ) +
+                                " up to date (skipped). Roughly " +
+                                com.phoenix.droidvault.utils.MigratorManager.formatSize(
+                                    previewEstimateKb.toString()
+                                ) +
+                                " to write."
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.confirmBackupPreview() }) {
+                    Text(if (previewChanged == 0) "Run anyway" else "Start backup")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissBackupPreview() }) {
                     Text("Cancel")
                 }
             }
