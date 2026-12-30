@@ -212,7 +212,7 @@ revoked`). Every ordering and durability decision below flows from that fact:
     AND their per-app drill-down logs (`AutomationStore.clearHistory`) behind
     a confirm dialog; schedules/configs/labels and backups on disk are
     untouched. Schedules survive the wipe by design — the marker is cosmetic.
-15. ✅ Per-run transparency: every execution persists a capped per-app log
+18. ✅ Per-run transparency: every execution persists a capped per-app log
     (`exec_apps_<id>` pref, max 200 records × components) alongside the summary;
     tapping a history card opens the drill-down (result + processed components +
     reason per app). PARTIAL_SUCCESS is now debuggable. Device-data items land
@@ -220,3 +220,10 @@ revoked`). Every ordering and durability decision below flows from that fact:
     restore over an empty backup folder shows per-item SKIPPED with the exact
     archive name, never a false success (verified on device 2026-09-16:
     FAILED, 4 skipped, "no device-data backups found in the backup folder").
+19. ✅ Pre-restore backup for scheduled restores (invariant 80, merged
+    2026-12-30): when `AppState.preRestoreBackup` is on, a restore config
+    takes a live backup of each app immediately before restoring it, via the
+    same `PreRestoreBackup`/`RunOutcome` plumbing as the Migrate tab — a
+    scheduled restore that goes wrong leaves the pre-restore state on disk.
+    Companion honesty fix: `AutomationRunner` records CANCELLED/FAILED when
+    the engine never started instead of marking the plan as success.

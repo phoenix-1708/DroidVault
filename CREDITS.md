@@ -23,8 +23,9 @@ performance work.
 | `app/src/main/jniLibs/*/libzapdos.so` | A fork of [zstd](https://github.com/facebook/zstd) by **ShivamXD6**, inherited from ROM Shifter. Prebuilt — no source in this repository. | **GPL-3.0** (via ROM Shifter) |
 | [zstd](https://github.com/facebook/zstd), embedded in `libzapdos.so` | **Yann Collet & contributors** | **BSD-3-Clause OR GPL-2.0** |
 
-`zapdos` is the compression engine the backup format depends on: every `.shift`
-archive in the vault is a zstd stream written by it.
+`zapdos` is the compression engine the backup format depends on: every `.vault`
+archive in the vault is a zstd stream written by it (legacy `.shift` archives
+were renamed to `.vault` in place; the format is unchanged).
 
 ## Dependencies
 
