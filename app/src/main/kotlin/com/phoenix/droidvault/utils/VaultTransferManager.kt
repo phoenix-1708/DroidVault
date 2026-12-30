@@ -150,7 +150,9 @@ object VaultTransferManager {
             val appCount: Int,
             val bytesKb: Long,
             /** 1 for a single file; more when the archive was split for moving. */
-            val partCount: Int = 1
+            val partCount: Int = 1,
+            /** Set when the archive was written but a requested step did not finish. */
+            val warning: String? = null
         ) : Result()
         data class Imported(
             val outcome: VaultTransfer.ImportOutcome,
@@ -627,6 +629,12 @@ object VaultTransferManager {
          * are never reassembled into a second full copy.
          */
         splitBytes: Long = 0,
+        /**
+         * True when the CALLER already holds [RunCoordinator] (TransferService
+         * does). The manager takes the gate itself otherwise, so a direct
+         * caller cannot write the vault beside a running backup or restore.
+         */
+        gateHeld: Boolean = false,
         onProgress: ((Int, String, TransferPhase) -> Unit)? = null
     ): Result {
         /**
@@ -642,6 +650,12 @@ object VaultTransferManager {
          * that cannot take someone else's work with it.
          */
         var ownedPart: String? = null
+        val acquiredHere =
+            if (gateHeld) false else RunCoordinator.tryAcquire("transfer:export")
+        if (!gateHeld && !acquiredHere) {
+            val holder = RunCoordinator.currentOwner ?: "another operation"
+            return Result.Failed("$holder is still running. Try again when it finishes.")
+        }
         return try {
             ShellQuote.requireAbsPath(vaultPath)
             // The pack step below runs in the native engine now. A stale engine
@@ -931,7 +945,18 @@ object VaultTransferManager {
                 if (split.error != null) {
                     Log.w(TAG, "transfer engine split failed: ${split.error}")
                     Shell.cmd("rm -f ${ShellQuote.q(dest)}${VaultTransfer.PART_SEP}*").exec()
-                    return Result.Failed("Could not split the transfer file: ${split.error}")
+                    // The single file is still a valid export. Report what was
+                    // actually produced, with a warning, rather than "Failed"
+                    // while keeping a good archive on disk.
+                    val appsW = Shell.cmd(
+                        "ls -1 ${ShellQuote.q("$vaultPath/Apps/User")} ${ShellQuote.q("$vaultPath/Apps/System")} " +
+                            "2>/dev/null | wc -l"
+                    ).exec().out.joinToString("").trim().toLongOrNull() ?: 0L
+                    return Result.Exported(
+                        dest, appsW.toInt(), sizeKb, partCount = 1,
+                        warning = "Could not split the transfer file (${split.error}); " +
+                            "the single file was kept in Downloads."
+                    )
                 }
                 // Verify before deleting the only good copy: every expected
                 // piece present, and their bytes adding up to the file they
@@ -941,16 +966,26 @@ object VaultTransferManager {
                 val missing = VaultTransfer.missingParts(base, count, listDownloadParts(dest))
                 if (missing.isNotEmpty()) {
                     Shell.cmd("rm -f ${ShellQuote.q(dest)}${VaultTransfer.PART_SEP}*").exec()
-                    return Result.Failed(
-                        "Splitting stopped early — missing ${missing.size} part(s). " +
+                    val appsM = Shell.cmd(
+                        "ls -1 ${ShellQuote.q("$vaultPath/Apps/User")} ${ShellQuote.q("$vaultPath/Apps/System")} " +
+                            "2>/dev/null | wc -l"
+                    ).exec().out.joinToString("").trim().toLongOrNull() ?: 0L
+                    return Result.Exported(
+                        dest, appsM.toInt(), sizeKb, partCount = 1,
+                        warning = "Splitting stopped early — missing ${missing.size} part(s). " +
                             "The single file was kept in Downloads."
                     )
                 }
                 val partsBytes = downloadPartsBytes(dest)
                 if (partsBytes != realBytes) {
                     Shell.cmd("rm -f ${ShellQuote.q(dest)}${VaultTransfer.PART_SEP}*").exec()
-                    return Result.Failed(
-                        "The parts do not add up to the file they came from. " +
+                    val appsB = Shell.cmd(
+                        "ls -1 ${ShellQuote.q("$vaultPath/Apps/User")} ${ShellQuote.q("$vaultPath/Apps/System")} " +
+                            "2>/dev/null | wc -l"
+                    ).exec().out.joinToString("").trim().toLongOrNull() ?: 0L
+                    return Result.Exported(
+                        dest, appsB.toInt(), sizeKb, partCount = 1,
+                        warning = "The parts do not add up to the file they came from. " +
                             "The single file was kept in Downloads."
                     )
                 }
@@ -995,6 +1030,7 @@ object VaultTransferManager {
             // concurrent export is still writing. A SIGKILL runs no `finally`
             // at all, which is what the start-of-run sweep exists for.
             ownedPart?.let { Shell.cmd("rm -f ${ShellQuote.q(it)}").exec() }
+            if (acquiredHere) RunCoordinator.release()
             // And nothing else. The tree-wide sweep belongs at the START of a
             // run, where nothing of ours exists yet; running it here as well
             // was redundant and wrong in principle — a sweep is only safe when
@@ -1038,8 +1074,20 @@ object VaultTransferManager {
          * time anything is written, the set is known complete and whole.
          */
         sourceParts: List<String> = emptyList(),
+        /**
+         * True when the CALLER already holds [RunCoordinator] (TransferService
+         * does). The manager takes the gate itself otherwise, so a direct
+         * caller cannot write the vault beside a running backup or restore.
+         */
+        gateHeld: Boolean = false,
         onProgress: ((Int, String, TransferPhase) -> Unit)? = null
     ): Result {
+        val acquiredHere =
+            if (gateHeld) false else RunCoordinator.tryAcquire("transfer:import")
+        if (!gateHeld && !acquiredHere) {
+            val holder = RunCoordinator.currentOwner ?: "another operation"
+            return Result.Failed("$holder is still running. Try again when it finishes.")
+        }
         // Staging is removed here, once, on EVERY exit — success, failure,
         // cancellation, and any thrown exception along the way.
         //
@@ -1060,6 +1108,7 @@ object VaultTransferManager {
             )
         } finally {
             Shell.cmd("rm -rf ${ShellQuote.q(stagingDir)}").exec()
+            if (acquiredHere) RunCoordinator.release()
         }
     }
 
@@ -1423,6 +1472,27 @@ object VaultTransferManager {
                 }
             }
             val weighted = TransferProgress.Weighted(sizes)
+            // Bytes of app dirs the plan keeps (already in the vault): count
+            // them as accounted for so a KEEP import's bar and label can reach
+            // the full total instead of stopping short.
+            val keptSizes = HashMap<String, Long>()
+            if (plan.keptExisting.isNotEmpty()) {
+                val probe = Shell.cmd(
+                    "du -sk " + plan.keptExisting.joinToString(" ") { dir ->
+                        "${ShellQuote.q("$vaultPath/Apps/User/$dir")} " +
+                            ShellQuote.q("$vaultPath/Apps/System/$dir")
+                    } + " 2>/dev/null"
+                ).exec().out
+                probe.forEach { line ->
+                    val f = line.trim().split("\\s+".toRegex())
+                    val kb = f.getOrNull(0)?.toLongOrNull() ?: return@forEach
+                    val name = (f.lastOrNull() ?: return@forEach)
+                        .trimEnd('/').substringAfterLast('/')
+                    if (name.isNotEmpty())
+                        keptSizes[name] = maxOf(keptSizes[name] ?: 0L, kb * 1024L)
+                }
+            }
+            val keptTotal = weightedTotal(keptSizes)
             onProgress?.invoke(
                 0,
                 TransferProgress.sizeLabel(0L, weightedTotal(sizes)),
@@ -1460,7 +1530,10 @@ object VaultTransferManager {
                     // reading different things, and the bar was right.
                     onProgress?.invoke(
                         pct,
-                        TransferProgress.sizeLabel(weighted.doneBytes, weightedTotal(sizes)),
+                        TransferProgress.sizeLabel(
+                            weighted.doneBytes + keptTotal,
+                            weightedTotal(sizes) + keptTotal
+                        ),
                         TransferPhase.COPYING
                     )
                 }
@@ -1504,6 +1577,8 @@ object VaultTransferManager {
             }
             val deviceWeighted = TransferProgress.Weighted(deviceSizes)
             var deviceAdded = 0
+            var deviceReplaced = 0
+            var deviceKeptBytes = 0L
             Shell.cmd("mkdir -p ${ShellQuote.q("$vaultPath/Device")}").exec()
             for (name in deviceNames) {
                 if (cancel?.get() == true) {
@@ -1513,12 +1588,21 @@ object VaultTransferManager {
                 val already = Shell.cmd(
                     "[ -e ${ShellQuote.q("$vaultPath/Device/$name")} ]"
                 ).exec().isSuccess
-                if (!already) {
+                if (already && merge != VaultTransfer.Merge.REPLACE) {
+                    // KEEP_DESTINATION: leave the existing device archive alone,
+                    // but count its bytes so the bar and its label still reach
+                    // the total for work that is already there.
+                    deviceKeptBytes += deviceSizes[name] ?: 0L
+                } else {
                     val ok = Shell.cmd(
-                        "cp ${ShellQuote.q("$staging/Device/$name")} " +
+                        "cp -f ${ShellQuote.q("$staging/Device/$name")} " +
                             "${ShellQuote.q("$vaultPath/Device/")}"
                     ).exec().isSuccess
-                    if (ok) deviceAdded++
+                    if (ok) {
+                        if (already) deviceReplaced++ else deviceAdded++
+                    } else {
+                        failed += "Device/$name"
+                    }
                 }
                 // Both counters move together. Averaging the two sides' percentages
                 // keeps one bar across two different sets of bytes, instead of the
@@ -1527,8 +1611,8 @@ object VaultTransferManager {
                 onProgress?.invoke(
                     (weighted.lastPercent + devicePct) / 2,
                     TransferProgress.sizeLabel(
-                        weighted.doneBytes + deviceWeighted.doneBytes,
-                        weightedTotal(sizes) + weightedTotal(deviceSizes)
+                        weighted.doneBytes + keptTotal + deviceWeighted.doneBytes + deviceKeptBytes,
+                        weightedTotal(sizes) + keptTotal + weightedTotal(deviceSizes)
                     ),
                     TransferPhase.COPYING
                 )
@@ -1538,8 +1622,8 @@ object VaultTransferManager {
             onProgress?.invoke(
                 100,
                 TransferProgress.sizeLabel(
-                    weightedTotal(sizes) + weightedTotal(deviceSizes),
-                    weightedTotal(sizes) + weightedTotal(deviceSizes)
+                    weightedTotal(sizes) + keptTotal + weightedTotal(deviceSizes),
+                    weightedTotal(sizes) + keptTotal + weightedTotal(deviceSizes)
                 ),
                 TransferPhase.COPYING
             )

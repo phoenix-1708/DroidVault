@@ -128,10 +128,14 @@ class DuOutputParseTest {
         // Each `du` result is consumed either by duKb itself or by a
         // `forEach { line -> ... }` that must split it.
         val duResultConsumers = Regex("""probe\.forEach\s*\{\s*line\s*->""").findAll(src).count()
+        // 3 since the KEEP-import progress probe was added (it measures the
+        // already-in-the-vault app dirs so a keep import's label can reach the
+        // total). Every one of them splits on whitespace, which is what the
+        // count guards; a new probe that parses `du` differently fails here.
         assertEquals(
             "every multi-path `du` probe must consume each result line by splitting " +
                 "it on whitespace",
-            2,
+            3,
             duResultConsumers
         )
         // duKb itself, the two multi-path probes, and the two other readers of a

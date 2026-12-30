@@ -3411,14 +3411,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             run {
                                 val apps = AppParts.count(result.appCount, "backup")
                                 val parts = AppParts.count(result.partCount, "part")
-                                if (result.partCount > 1) {
+                                val base = if (result.partCount > 1) {
                                     "Exported $apps in $parts to Downloads/DroidVault/"
                                 } else {
                                     "Exported $apps to Downloads/DroidVault/"
                                 }
+                                if (result.warning != null) "$base\n${result.warning}"
+                                else base
                             },
                             Toast.LENGTH_LONG
                         )
+                        result.warning?.let {
+                            DroidVaultLogger.w("Transfer", "export warning: $it")
+                        }
                     }
 
                     is VaultTransferManager.Result.Failed -> {

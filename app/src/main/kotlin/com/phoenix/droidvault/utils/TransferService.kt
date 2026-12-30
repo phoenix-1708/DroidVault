@@ -212,7 +212,8 @@ class TransferService : Service() {
                 when (operation) {
                     TransferOp.EXPORT -> VaultTransferManager.export(
                         this@TransferService, vault,
-                        cancel = flag, splitBytes = split
+                        cancel = flag, splitBytes = split,
+                        gateHeld = true
                     ) { pct, detail, phase ->
                         TransferBus.report(pct, detail, phase)
                         refresh(TransferOp.EXPORT, pct, detail, phase.label)
@@ -241,7 +242,8 @@ class TransferService : Service() {
                             this@TransferService, counts, vault, archive,
                             VaultTransfer.Merge.valueOf(merge ?: VaultTransfer.Merge.entries.first().name),
                             cancel = flag,
-                            sourceParts = parts
+                            sourceParts = parts,
+                            gateHeld = true
                         ) { pct, detail, phase ->
                             TransferBus.report(pct, detail, phase)
                             refresh(TransferOp.IMPORT, pct, detail, phase.label)
