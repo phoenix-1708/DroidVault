@@ -1026,26 +1026,52 @@ object DeviceManager {
         return successCount
     }
 
-    private fun backupMms(context: Context, writer: JsonWriter, partsDir: File) {
-        context.contentResolver.query(Telephony.Mms.CONTENT_URI, null, null, null, null)
-            ?.use { cursor ->
-                writer.name("mms").beginArray()
-                while (cursor.moveToNext()) {
-                    try {
-                        writeMmsObject(context, cursor, writer, partsDir)
-                    } catch (e: Exception) {
-                        Log.e("DeviceManager", "Failed to backup MMS object", e)
-                        DroidVaultLogger.w("DeviceData", "MMS object could not be read for backup: ${e.javaClass.simpleName}")
-                    }
-                }
+    /**
+     * Write the `mms` array, and answer what could not be read.
+     *
+     * Returns null when every picture message and RCS row was written, or the
+     * reason some were not — the same contract as [backupSms]. A per-object
+     * failure used to be logged and skipped, so a backup that lost picture
+     * messages still reported success.
+     */
+    private fun backupMms(context: Context, writer: JsonWriter, partsDir: File): String? {
+        var failedObjects = 0
+        var rcsFailed = false
+        val cursor = context.contentResolver.query(
+            Telephony.Mms.CONTENT_URI, null, null, null, null
+        )
+        if (cursor == null) {
+            DroidVaultLogger.w("DeviceData", "MMS backup: the provider returned no cursor")
+            return "MMS store could not be read (provider returned no cursor)"
+        }
+        cursor.use { c ->
+            writer.name("mms").beginArray()
+            while (c.moveToNext()) {
                 try {
-                    backupBugleRcs(context, writer, partsDir)
+                    writeMmsObject(context, c, writer, partsDir)
                 } catch (e: Exception) {
-                    Log.e("DeviceManager", "Failed to backup Bugle RCS", e)
-                    DroidVaultLogger.w("DeviceData", "RCS backup failed: ${e.javaClass.simpleName}")
+                    failedObjects++
+                    Log.e("DeviceManager", "Failed to backup MMS object", e)
+                    DroidVaultLogger.w(
+                        "DeviceData",
+                        "MMS object could not be read for backup: ${e.javaClass.simpleName}"
+                    )
                 }
-                writer.endArray()
             }
+            try {
+                backupBugleRcs(context, writer, partsDir)
+            } catch (e: Exception) {
+                rcsFailed = true
+                Log.e("DeviceManager", "Failed to backup Bugle RCS", e)
+                DroidVaultLogger.w("DeviceData", "RCS backup failed: ${e.javaClass.simpleName}")
+            }
+            writer.endArray()
+        }
+        return when {
+            failedObjects > 0 -> "$failedObjects picture message(s) could not be read for backup"
+            rcsFailed -> "RCS messages could not be read for backup"
+            else -> null
+        }
     }
 
     private fun writeMmsObject(
@@ -2263,6 +2289,7 @@ object DeviceManager {
                     rmRfCacheSubdir(cacheDir, "messages.json")
                     rmRfCacheSubdir(cacheDir, "mms_parts")
                     partsD.mkdirs()
+                    var mmsBackupError: String? = null
                     msgJ.outputStream().use { fos ->
                         val writer = JsonWriter(
                             OutputStreamWriter(
@@ -2271,7 +2298,7 @@ object DeviceManager {
                             )
                         ).apply { setIndent("  "); beginObject() }
                         smsBackupError = backupSms(context, writer)
-                        backupMms(context, writer, partsD)
+                        mmsBackupError = backupMms(context, writer, partsD)
                         writer.endObject(); writer.close()
                     }
                     notify(
@@ -2285,6 +2312,7 @@ object DeviceManager {
                     )
                     msgJ.delete(); partsD.deleteRecursively(); currentItemIndex++
                     smsBackupError?.let { onItemFailure?.invoke("Messages", it) }
+                    mmsBackupError?.let { onItemFailure?.invoke("Messages", it) }
                 }
             } else {
 

@@ -1636,7 +1636,8 @@ object VaultTransferManager {
             Log.i(
                 TAG,
                 "imported ${outcome.addedCount} new, ${outcome.replaced.size} replaced, " +
-                    "${outcome.keptExisting.size} kept, ${failed.size} failed, $deviceAdded device file(s)"
+                    "${outcome.keptExisting.size} kept, ${failed.size} failed, " +
+                    "$deviceAdded device file(s) added, $deviceReplaced replaced"
             )
             // The configurations, and only once the archives are safely in
             // place: a copy that failed halfway must not also have swapped the
