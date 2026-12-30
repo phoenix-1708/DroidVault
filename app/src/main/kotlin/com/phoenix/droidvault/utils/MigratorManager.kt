@@ -39,6 +39,48 @@ import java.util.Locale
 
 object MigratorManager {
 
+    /**
+     * What a run did, as far as the work itself is concerned.
+     *
+     * Two separate questions, because two different callers need each and one
+     * boolean answered neither honestly:
+     *
+     *  - [started] — did the operation begin at all? False for every refusal
+     *    that happens before the engine is launched (a busy tracker, a stale
+     *    engine, the shared gate, no free space, a protective backup that did
+     *    not finish). An automation run that never started must not record its
+     *    PLAN as success (§4.22) — that is the exact defect this exists for.
+     *  - [completed] — did it finish cleanly, with the engine confirming the
+     *    end AND no part reported a failure? A restore must not treat a
+     *    half-written protective backup as one it can restore from.
+     *
+     * A plan is not an outcome, so neither is inferred from one.
+     */
+    /**
+     * What a run actually did, as opposed to what it was asked to do.
+     *
+     * [started] and [completed] answer "may the work that follows this run read
+     * its result?". [cancelled] says the engine obeyed a stop request, and it
+     * travels here rather than being re-read from the cancel flag afterwards:
+     * the flag is a file the engine clears, so by the time a caller inspects it
+     * the evidence may already be gone — and a cancel reported as a failure
+     * blames the user's own decision on the app (§4.22).
+     */
+    data class RunOutcome(
+        val started: Boolean,
+        val completed: Boolean,
+        val cancelled: Boolean = false
+    ) {
+        companion object {
+            /** Refused or aborted before the engine ran. */
+            val NotStarted = RunOutcome(started = false, completed = false)
+
+            /** Stopped by the user before the engine ran. */
+            val CancelledBeforeStart =
+                RunOutcome(started = false, completed = false, cancelled = true)
+        }
+    }
+
     // @Volatile: filled from IO coroutines on different threads; a torn/stale
     // read is only a duplicated fetch, but visibility should be guaranteed.
     @Volatile private var userAppsCache: List<AppInfo>? = null
@@ -688,9 +730,8 @@ object MigratorManager {
                             val duMedia = mediaSizes[pkg] ?: 0L
                             val duObb = obbSizes[pkg] ?: 0L
 
-                            val appSizeKb = (stats.first - duObb).coerceAtLeast(0L)
-                            val dataSizeKb = (stats.second - duMedia).coerceAtLeast(0L)
-                            val mediaSizeKb = duMedia + duObb
+                            val (appSizeKb, dataSizeKb, mediaSizeKb) =
+                                partSizes(stats, duMedia, duObb)
 
                             val displaySizeKb = if (onlyAppSize) {
                                 appSizeKb
@@ -930,8 +971,14 @@ object MigratorManager {
          * True when the CALLER already holds [RunCoordinator] (the automation
          * worker): this call must not try to take the same non-reentrant gate.
          */
-        gateHeld: Boolean = false
-    ) = withContext(Dispatchers.IO) {
+        gateHeld: Boolean = false,
+        /**
+         * True only for the backup this function runs immediately before a
+         * restore. It exists so that phase cannot recurse into its own
+         * pre-restore backup, and for nothing else.
+         */
+        backupPhase: Boolean = false
+    ): RunOutcome = withContext(Dispatchers.IO) {
         var wakeLock: PowerManager.WakeLock? = null
         try {
             val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -957,6 +1004,181 @@ object MigratorManager {
             "Migrate",
             "${if (isRestore) "RESTORE" else "BACKUP"} run: ${selectedApps.size} app(s) mode=${state.migratorMode}"
         )
+
+        // ---- The backup that runs immediately before a restore -------------
+        //
+        // A restore REPLACES the tree it restores into. If the archive was
+        // written weeks ago, the user keeps weeks-old data and what was on the
+        // phone is gone — restoring is the one operation here that can move
+        // data backwards. So a restore is preceded by a backup of the same
+        // selection into the same folder, and the restore then reads what that
+        // run just wrote — when the user has asked for it (the switch in
+        // Settings, off by default).
+        //
+        // It runs through THIS function rather than beside it, so the rule that
+        // decides what a backup writes is the same rule in both places (one
+        // gate, one implementation — invariant 18): the recursive call is a
+        // plain BACKUP_APPS run with [backupPhase] set, which is what stops it
+        // recursing again.
+        //
+        // It happens BEFORE the tracker is claimed and before the gate is
+        // taken, so the two phases are two clean runs on the run screen
+        // ("Backing up before the restore" then "Restoring") instead of two
+        // engines fighting over one owner's progress.
+        //
+        // What is NOT captured matters as much as what is (see
+        // [com.phoenix.droidvault.models.PreRestoreBackup]): an app that is not
+        // installed has no live state, and its archive is the only copy there
+        // is — a restore after a ROM flash is exactly that case.
+        //
+        // And whether ANY of it runs is the user's choice: the switch in
+        // Settings ("Back up before restoring") is OFF by default, and this is
+        // where both tabs honour it — automation restores through this same
+        // function, so there is one place to ask and no second copy of the rule
+        // (invariant 18). Off means a plain restore of the archives already in
+        // the vault, which is what the word "restore" means to most people.
+        val preRestoreBackupOn = isRestore && !backupPhase &&
+            InstallerPolicy.isPreRestoreBackupEnabled(context)
+        if (isRestore && !backupPhase && !preRestoreBackupOn) {
+            DroidVaultLogger.i(
+                "Migrate",
+                "before-restore backup: off in Settings — restoring from the archives already in the vault"
+            )
+        }
+        if (preRestoreBackupOn) {
+            val candidates = com.phoenix.droidvault.models.PreRestoreBackup
+                .appsToCapture(selectedApps, state.globalComponents)
+            (selectedApps - candidates.toSet()).forEach { app ->
+                DroidVaultLogger.i(
+                    "Migrate",
+                    "before-restore backup: ${app.label} left alone — " +
+                        com.phoenix.droidvault.models.PreRestoreBackup.appSkipReason(app)
+                )
+            }
+            // MEASURED FROM THE PHONE, not read from the archive. This is the
+            // whole difference between a protective backup and a no-op: the
+            // restore list is built from `Meta.txt`, so its AppInfo carries the
+            // sizes the ARCHIVE recorded and no `apkPath` at all. Handing those
+            // objects to a backup run made the engine compare Meta against Meta
+            // — measured on the reference device, every App and Data part came
+            // back "already backed up" for the very app being restored, so the
+            // restore read the archive it was supposed to replace. An empty apk
+            // path is worse than useless: the engine would fall back to scanning
+            // `/` for APKs, pack none, and delete the App archive it failed to
+            // validate. One measurement per app, through the same helpers a
+            // normal backup uses, so the numbers agree with what that path
+            // writes.
+            val (mediaSizes, obbSizes) = fetchMediaAndObbSizes()
+            // One `du` for every app this pass will capture: the sizes that
+            // decide what the engine rewrites must come from the disk, because
+            // the platform's own figure is cached until the next install.
+            val dataSizes = duSizesKb(candidates.map { "/data/data/${it.packageName}" })
+            val live = candidates.mapNotNull { app ->
+                val target = liveTargetFor(context, app, dataSizes, mediaSizes, obbSizes)
+                if (target == null) {
+                    DroidVaultLogger.i(
+                        "Migrate",
+                        "before-restore backup: ${app.label} left alone — " +
+                            com.phoenix.droidvault.models.PreRestoreBackup.notInstalledReason
+                    )
+                    return@mapNotNull null
+                }
+                // Fail closed on a target that cannot name its own APK: the
+                // engine would pack nothing for the App part and delete the
+                // archive it failed to validate, so this is a refusal, not a
+                // warning to run past.
+                if (!com.phoenix.droidvault.models.PreRestoreBackup.isLiveTarget(target)) {
+                    DroidVaultLogger.w(
+                        "Migrate",
+                        "before-restore backup: ${app.label} left alone — no APK path " +
+                            "for the running package, so there is nothing safe to write"
+                    )
+                    return@mapNotNull null
+                }
+                target
+            }
+            if (live.isNotEmpty()) {
+                DroidVaultLogger.i(
+                    "Migrate",
+                    "before-restore backup: capturing ${live.size} of ${selectedApps.size} app(s)"
+                )
+                updateProgress(
+                    "Backing up first",
+                    "Saving what is on the phone now (${live.size} app" +
+                        (if (live.size == 1) "" else "s") + "), so the restore cannot go back in time...",
+                    -1
+                )
+                val captured = runDynamicOperation(
+                    context = context,
+                    state = state.copy(migratorMode = MigratorMode.BACKUP_APPS),
+                    selectedApps = live,
+                    currentPath = currentPath,
+                    updateProgress = updateProgress,
+                    // The protective backup's own completion line is not the
+                    // run's result: the restore that follows reports that.
+                    onComplete = { _, _ -> },
+                    trackProgress = trackProgress,
+                    interactiveRun = interactiveRun,
+                    gateHeld = gateHeld,
+                    backupPhase = true
+                )
+                if (!captured.started) {
+                    // The protective backup refused for a reason it has already
+                    // reported (a busy tracker, a stale engine, another run).
+                    // Restoring the same story a second, different way would
+                    // hide the real cause behind a plausible one.
+                    wakeLock?.let { if (it.isHeld) it.release() }
+                    return@withContext RunOutcome.NotStarted
+                }
+                if (!captured.completed) {
+                    // Never start a restore that skipped its protective backup:
+                    // the archive it would read is the older one, and starting
+                    // it is precisely the data loss this phase exists to stop.
+                    //
+                    // A cancel is not a failure, and it must not be told as one.
+                    // The user stopped the run on purpose; the phone is untouched
+                    // and that is exactly what they asked for. Which of the two
+                    // happened is read from the run that just ended rather than
+                    // from the cancel flag, because the engine clears that flag
+                    // and a cancel would then be reported as a failure.
+                    val cancelled = captured.cancelled
+                    val action = if (cancelled) "Cancelled" else "Restore stopped"
+                    val msg = if (cancelled) {
+                        com.phoenix.droidvault.models.PreRestoreBackup.appCaptureCancelled()
+                    } else {
+                        com.phoenix.droidvault.models.PreRestoreBackup.appCaptureFailed()
+                    }
+                    if (cancelled) {
+                        DroidVaultLogger.i("Migrate", "restore not started — $msg")
+                    } else {
+                        DroidVaultLogger.w("Migrate", "restore stopped — $msg")
+                    }
+                    updateProgress(action, msg, -1)
+                    onComplete(action, msg)
+                    // The protective backup's own page finished normally — it
+                    // did write what it was asked to — so the run page would
+                    // still claim "Completed" over a restore that never
+                    // happened. The run's verdict belongs on that page too:
+                    // this is the one screen the user ends on (§2.67).
+                    if (trackProgress) {
+                        ProgressTracker.complete(action, msg, cancelled = cancelled)
+                    }
+                    wakeLock?.let { if (it.isHeld) it.release() }
+                    return@withContext RunOutcome(
+                        started = false,
+                        completed = false,
+                        cancelled = cancelled
+                    )
+                }
+            } else {
+                DroidVaultLogger.i(
+                    "Migrate",
+                    "before-restore backup: no app has live data to save — " +
+                        "restoring from the archives already in the vault"
+                )
+            }
+        }
+
         // The CLI comps flag filters Perm/AndID by consent (same rule as the
         // engine's global gate). Per-app comps OVERRIDE the flag entirely, so
         // restore per-app comps must apply the consent filter themselves or an
@@ -1098,7 +1320,7 @@ object MigratorManager {
                     "Another operation is already being tracked. Please wait for it to finish."
                 )
                 wakeLock?.let { if (it.isHeld) it.release() }
-                return@withContext
+                return@withContext RunOutcome.NotStarted
             }
         }
 
@@ -1128,7 +1350,7 @@ object MigratorManager {
                     ProgressTracker.endRun(trackOwner)
                 }
                 onComplete("Operation Failed!", msg)
-                return@withContext
+                return@withContext RunOutcome.NotStarted
             }
         }
 
@@ -1158,9 +1380,17 @@ object MigratorManager {
                 "$holder is still running. Please wait for it to finish and try again."
             )
             wakeLock?.let { if (it.isHeld) it.release() }
-            return@withContext
+            return@withContext RunOutcome.NotStarted
         }
 
+        // The run's own verdict, for the pre-restore backup phase above (which
+        // must not start the restore when this is false). Defaults to failure:
+        // an ambiguous outcome is not a captured archive.
+        var workSucceeded = false
+        // The engine said it obeyed a stop request. Kept beside the verdict
+        // because the caller needs to know WHICH way the work ended, and the
+        // flag that caused it may already be gone by the time this returns.
+        var runCancelled = false
         try {
             val actText = if (isRestore) "Restoring Apps" else "Backing up Apps"
 
@@ -1176,7 +1406,7 @@ object MigratorManager {
                     updateProgress("Operation Failed!", msg, -1)
                     if (trackOwner != null) ProgressTracker.fail("Operation Failed!", msg)
                     onComplete("Operation Failed!", msg)
-                    return@withContext
+                    return@withContext RunOutcome.NotStarted
                 }
             }
 
@@ -1215,7 +1445,7 @@ object MigratorManager {
                     updateProgress("Deletion Failed", msg, -1)
                     if (trackOwner != null) ProgressTracker.fail("Deletion Failed!", msg)
                     onComplete("Deletion Failed!", msg)
-                    return@withContext
+                    return@withContext RunOutcome.NotStarted
                 }
                 val notMoved = batch.entries.size
                 val formattedSize = formatSize(totalFreedKb.toString())
@@ -1236,10 +1466,16 @@ object MigratorManager {
                             "No space is freed until you empty the trash."
                     }
                 )
-                return@withContext
+                return@withContext RunOutcome(started = true, completed = true)
             }
 
             val appPartsMap = mutableMapOf<String, String>()
+            // What the DISK holds per app, read once here and used below to
+            // build the run's own comps. The pre-restore backup has just
+            // written archives, so the availability that was fetched with the
+            // list can be older than the vault — and a restore planned from an
+            // older answer would skip parts that are on disk this second.
+            val diskComps = mutableMapOf<String, Set<Int>>()
 
             if (isRestore) {
                 // Root-shell vault index: the java.io probes here were blind
@@ -1255,6 +1491,7 @@ object MigratorManager {
                     val sysType = if (app.isSystem) "System" else "User"
                     val basePath = "$currentPath/Apps/$sysType/${ShellQuote.safeLabel(app.label)}"
                     val parts = mutableListOf<String>()
+                    val present = mutableSetOf<Int>()
 
                     val activeComps = app.activeComponents ?: state.globalComponents
                     val curApp = activeComps.contains(1)
@@ -1265,26 +1502,42 @@ object MigratorManager {
 
                     // Resolved under either extension — the restore plan must
                     // offer the archive that is actually there.
-                    if (curApp && VaultArchive.present(vaultFiles, basePath, "App")) parts.add("App")
+                    if (curApp && VaultArchive.present(vaultFiles, basePath, "App")) {
+                        parts.add("App"); present.add(1)
+                    }
                     if (curData && (VaultArchive.present(vaultFiles, basePath, "Data") ||
                             VaultArchive.present(vaultFiles, basePath, "UserDe") ||
                             VaultArchive.present(vaultFiles, basePath, "ExtData"))
-                    ) parts.add("Data")
-                    if (curPerm && indexed(vaultFiles, "$basePath/Permissions.txt")) parts.add("Perm")
+                    ) {
+                        parts.add("Data"); present.add(2)
+                    }
+                    if (curPerm && indexed(vaultFiles, "$basePath/Permissions.txt")) {
+                        parts.add("Perm"); present.add(3)
+                    }
                     if (curMedia && (VaultArchive.present(vaultFiles, basePath, "Media") ||
                             VaultArchive.present(vaultFiles, basePath, "Obb"))
-                    ) parts.add("Media")
+                    ) {
+                        parts.add("Media"); present.add(4)
+                    }
                     if (curId) {
                         try {
                             val metaPath = "$currentPath/Apps/$sysType/${ShellQuote.safeLabel(app.label)}/Meta.txt"
                             val hasAndId = Shell.cmd("grep -q '^SSAID=' ${ShellQuote.q(metaPath)} && echo YES")
                                 .exec().out.joinToString("").trim() == "YES"
-                            if (hasAndId) parts.add("AndID")
+                            if (hasAndId) {
+                                parts.add("AndID"); present.add(5)
+                            }
                         } catch (e: Exception) {
                             DroidVaultLogger.d("Migrate", "AndID check skipped: ${e.message}")
                         }
                     }
                     appPartsMap[app.packageName] = parts.joinToString(" • ")
+                    // Only a POSITIVE read replaces the fetched availability; an
+                    // unreadable listing leaves the earlier answer in place, so a
+                    // probe failure can never turn a full backup into an empty
+                    // restore plan (invariant 58: a failed read is not an empty
+                    // folder).
+                    if (present.isNotEmpty()) diskComps[app.packageName] = present
                 }
             } else {
                 updateProgress(actText, "Checking app components...", -1)
@@ -1345,8 +1598,13 @@ object MigratorManager {
                 // restore Perm/AndID against the user's consent choice.
                 val comps = if (isRestore) {
                     val raw = app.activeComponents ?: state.globalComponents
+                    // The plan is what the DISK holds. `availableInBackup` came
+                    // with the list and can predate the backup this run just
+                    // wrote, so the fresher per-app read above wins when it has
+                    // something to say.
+                    val available = diskComps[app.packageName] ?: app.availableInBackup
                     com.phoenix.droidvault.models.SeedPolicy.restoreComponents(
-                        raw intersect consentComps, app.availableInBackup
+                        raw intersect consentComps, available
                     ).sorted().joinToString(" ")
                 } else {
                     app.activeComponents?.sorted()?.joinToString(" ") ?: ""
@@ -1498,6 +1756,15 @@ object MigratorManager {
             // the engine keeps running unobserved.
             val runWatchdogMs = VaultTransfer.runWatchdogMs(selectedApps)
             val failedInstalls = mutableMapOf<String, String>()
+            // Parts the engine reported as FAILED, this run only. A backup that
+            // loses a part still emits GLOBAL_DONE, so without this the run reads
+            // as complete and a restore goes on to read the stale archive that
+            // failure left behind — see PreRestoreBackup.captureIsFresh.
+            val failedParts = mutableSetOf<String>()
+            // True only when the engine itself said this run finished. A clean
+            // exit, a GLOBAL_DONE line or a success exit all qualify; a cancel,
+            // an ERROR line or a timeout do not.
+            var engineSaidDone = false
             val finished = kotlinx.coroutines.withTimeoutOrNull(runWatchdogMs) {
                 // Exactly-once completion: the backend exit is ALSO reported via
                 // BackendExited (final stdout lines can be lost in async dispatch),
@@ -1541,8 +1808,22 @@ object MigratorManager {
                     }
 
                     is EngineEvent.Cancelled -> {
+                        // A cancel is not a completion. The engine obeys the flag,
+                        // stops at the next safe point and exits 0, so every
+                        // "did the engine finish?" test passes on a run that
+                        // deliberately did not — measured on the reference device,
+                        // where a cancelled protective backup reported `completed`,
+                        // and the restore it was protecting then ran anyway on a
+                        // half-written archive.
+                        runCancelled = true
                         completeOnce("Operation Cancelled!", "Stopped. Finished apps are kept.")
-                        if (trackOwner != null) ProgressTracker.complete("Operation Cancelled", "Stopped. Finished apps are kept.")
+                        if (trackOwner != null) {
+                            ProgressTracker.complete(
+                                "Operation Cancelled",
+                                "Stopped. Finished apps are kept.",
+                                cancelled = true
+                            )
+                        }
                     }
 
                     is EngineEvent.BackendExited -> {
@@ -1550,6 +1831,7 @@ object MigratorManager {
                         // dispatch). Complete from the exit code instead of
                         // hanging until the 30-min guard.
                         if (event.success) {
+                            engineSaidDone = true
                             val done = if (isRestore) "Restore Complete!" else "Backup Complete!"
                             completeOnce(done, "Finished (exit confirmed)")
                         } else {
@@ -1558,6 +1840,7 @@ object MigratorManager {
                     }
 
                     is EngineEvent.GlobalDone -> {
+                        engineSaidDone = true
                         val smartSize = formatSize(event.totalKb)
                         val actDone = if (isRestore) "Restore Complete!" else "Backup Complete!"
                         if (trackOwner != null) ProgressTracker.complete(actDone, "Total Size: $smartSize | Time: ${event.timeSec}s")
@@ -1572,6 +1855,13 @@ object MigratorManager {
                         } else {
                             completeOnce(actDone, "Total Size: $smartSize | Time: $timeStr")
                         }
+                    }
+                    is EngineEvent.PartEvent -> if (
+                        com.phoenix.droidvault.models.enginePartState(event.state) ==
+                        com.phoenix.droidvault.models.PartState.FAILED
+                    ) {
+                        failedParts.add("${event.pkg}|${event.part}")
+                        updateProgress(actText, "${event.part} failed: ${event.reason}", -1)
                     }
                     is EngineEvent.InstallDone -> {
                         failedInstalls.remove(event.pkg)
@@ -1598,6 +1888,34 @@ object MigratorManager {
                 onComplete("Operation timed out!", detail)
                 if (trackOwner != null) ProgressTracker.fail("Operation timed out", detail)
             }
+            // A cancel can land while the engine is inside its LAST app, where
+            // there is no next app to notice it: measured on the reference
+            // device, a flag written 0.3 s into a one-app Data pack produced no
+            // CANCELLED line at all — the pack finished, GLOBAL_DONE was
+            // skipped and the engine exited 0, which read as a clean run. The
+            // flag is only cleared by the run that starts next, so a flag still
+            // standing when this run returns is evidence that THIS run was the
+            // one it stopped. Both signals, because either alone misses a case.
+            if (com.phoenix.droidvault.utils.AutomationRunner.isCancelRequested()) {
+                runCancelled = true
+            }
+            // One verdict from the work: the engine finished it, no part of it
+            // failed, AND nobody stopped it. A restore that reports "Restore
+            // Partial!" is not a captured backup of what it restored, a run that
+            // lost a part is not one either, and a cancelled one is not a backup
+            // at all — it holds whatever had been written when the user pressed
+            // Cancel. The rule itself lives in the pure model so it is tested.
+            workSucceeded = com.phoenix.droidvault.models.PreRestoreBackup.captureIsFresh(
+                engineSaidDone = engineSaidDone,
+                failedInstalls = failedInstalls.size,
+                failedParts = failedParts.size,
+                cancelled = runCancelled
+            )
+            return@withContext RunOutcome(
+                started = true,
+                completed = workSucceeded,
+                cancelled = runCancelled
+            )
         } catch (e: Exception) {
             if (trackOwner != null && e !is kotlinx.coroutines.CancellationException) {
                 ProgressTracker.fail("Operation Failed", e.message ?: "unknown error")
@@ -1648,6 +1966,113 @@ object MigratorManager {
         } catch (_: Exception) {
             0L
         }
+    }
+
+    /**
+     * The three part sizes a backup target line carries, computed ONE way.
+     *
+     * The engine's per-part skip test is a size comparison against what
+     * `Meta.txt` recorded, so the numbers here decide what a run actually
+     * re-writes (invariant 14). Two copies of this arithmetic — one in the app
+     * list, one in the pre-restore backup — would drift into "the estimate says
+     * changed, the run says unchanged" with nothing to catch it.
+     *
+     * Media is `Android/media` plus OBB, and it is subtracted from the data
+     * figure because [getDetailedPackageSizes] counts it: the engine packs those
+     * two roots into their own part, so charging them to Data would make every
+     * app with media look permanently changed.
+     *
+     * [measuredDataKb] is for callers that measured the data root from the disk
+     * themselves. `queryStatsForPackage` answers from a platform cache that is
+     * invalidated by an INSTALL, not by a write — measured on the reference
+     * device, 8 MB written into a running app's data dir left the reported size
+     * unchanged, and a backup then told the engine the part was "already backed
+     * up" while the disk said otherwise. A backup that decides what to write
+     * must be built from bytes, so the protective pass measures with `du`.
+     */
+    private fun partSizes(
+        detailed: Pair<Long, Long>,
+        duMedia: Long,
+        duObb: Long,
+        measuredDataKb: Long? = null
+    ): Triple<Long, Long, Long> = Triple(
+        (detailed.first - duObb).coerceAtLeast(0L),
+        measuredDataKb ?: (detailed.second - duMedia).coerceAtLeast(0L),
+        duMedia + duObb
+    )
+
+    /**
+     * `du -sk` for a batch of absolute paths, keyed by the path as given.
+     *
+     * One root shell call for the whole batch: the protective backup runs right
+     * before a restore, so a per-app round trip would add its own seconds to the
+     * wait. `du` reports the bytes on disk, which is what the engine packs and
+     * what it compares against `Meta.txt` — a path it cannot read is simply
+     * absent from the result, and callers treat that as "cannot tell".
+     */
+    private fun duSizesKb(paths: List<String>): Map<String, Long> {
+        if (paths.isEmpty()) return emptyMap()
+        val sizes = mutableMapOf<String, Long>()
+        paths.chunked(40).forEach { batch ->
+            val args = batch.joinToString(" ") { ShellQuote.q(it) }
+            Shell.cmd("du -sk $args 2>/dev/null").exec().out.forEach { line ->
+                val parts = line.trim().split(Regex("\\s+"), 2)
+                if (parts.size == 2) {
+                    parts[0].toLongOrNull()?.let { sizes[parts[1]] = it }
+                }
+            }
+        }
+        return sizes
+    }
+
+    /**
+     * A BACKUP target for [app] measured from the phone rather than read from its
+     * archive — see the call site for why that is not optional.
+     *
+     * [app.label] and [app.isSystem] are carried over from the ARCHIVE on
+     * purpose: together they name the vault folder the backup is written into
+     * and the restore reads from. Taking them from the live package instead
+     * would let a renamed app (or one that became a system app) write a second
+     * folder beside its own history, after which the restore reads the old one.
+     *
+     * Returns null when the package is no longer installed — the archive is then
+     * the only copy there is, which is exactly the restore-after-a-flash case.
+     */
+    private fun liveTargetFor(
+        context: Context,
+        app: AppInfo,
+        dataSizes: Map<String, Long>,
+        mediaSizes: Map<String, Long>,
+        obbSizes: Map<String, Long>
+    ): AppInfo? {
+        val pm = context.packageManager
+        val pi = try {
+            pm.getPackageInfo(app.packageName, 0)
+        } catch (_: Exception) {
+            return null
+        }
+        val ai = pi.applicationInfo ?: return null
+        // The data root comes from `du`, never from the platform's cached
+        // figure — see [partSizes]. A root this pass could not read counts as
+        // 0, which makes the engine treat the part as CHANGED: "we cannot tell"
+        // must never resolve to "unchanged" (invariant 14).
+        val (appKb, dataKb, mediaKb) = partSizes(
+            getDetailedPackageSizes(context, app.packageName),
+            mediaSizes[app.packageName] ?: 0L,
+            obbSizes[app.packageName] ?: 0L,
+            measuredDataKb = dataSizes["/data/data/${app.packageName}"] ?: 0L
+        )
+        return app.copy(
+            version = pi.versionName ?: "",
+            versionCode = PackageInfoCompat.getLongVersionCode(pi),
+            // The App part packs the APKs next to this path; empty is not "unknown",
+            // it is the engine scanning `/`.
+            apkPath = ai.sourceDir,
+            appSizeKb = appKb,
+            dataSizeKb = dataKb,
+            mediaSizeKb = mediaKb,
+            isInstalled = true
+        )
     }
 
     private fun getDetailedPackageSizes(context: Context, packageName: String): Pair<Long, Long> {

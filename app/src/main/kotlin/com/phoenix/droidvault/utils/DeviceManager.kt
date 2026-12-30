@@ -20,6 +20,7 @@ import com.phoenix.droidvault.models.DeviceArchiveInfo
 import com.phoenix.droidvault.models.DeviceArchiveReader
 import com.phoenix.droidvault.models.DeviceDataItem
 import com.phoenix.droidvault.models.MessageRestoreSummary
+import com.phoenix.droidvault.models.PreRestoreBackup
 import com.phoenix.droidvault.models.VaultArchive
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
@@ -2501,6 +2502,185 @@ object DeviceManager {
             }
         } catch (_: Exception) {
         }
+    }
+
+    /**
+     * Back up the device items a restore is about to write over.
+     *
+     * A restore reads an archive back into the provider. If that archive was
+     * written weeks ago, the phone ends up with weeks-old messages/calls/
+     * contacts and the current ones only exist in a file nobody looked at. So a
+     * device restore is preceded by a backup of the same selection into the same
+     * folder, and the restore then reads what this run just wrote.
+     *
+     * Whether it runs at all is the switch in Settings ("Back up before
+     * restoring"), OFF by default, asked HERE so both callers are covered by one
+     * decision. When it is off this returns a report that says so — `disabled`,
+     * not an empty capture, because "off" and "the phone holds nothing" are two
+     * different findings and only one of them is about the phone.
+     *
+     * What is NOT captured matters as much as what is: an item the phone holds
+     * nothing of is left alone (see [com.phoenix.droidvault.models.PreRestoreBackup]).
+     * Packing an empty Messages archive over the only copy of the user's
+     * messages is exactly what a restore-after-a-flash would do, and the
+     * archive is the reason they are restoring at all.
+     *
+     * Both callers (the Migrate tab and the automation runner) go through this
+     * one function, and it runs the SAME [runOperation] pipeline as a manual
+     * backup, so there is one implementation of "back up the device data"
+     * (invariant 18) and one place where it can be wrong.
+     */
+    suspend fun captureBeforeRestore(
+        context: Context,
+        items: Set<DeviceDataItem>,
+        folderPaths: List<String>,
+        savedPath: String,
+        /** Manual runs present the live screen; scheduled ones stay silent. */
+        interactive: Boolean,
+        updateState: (step: String, progress: Int) -> Unit,
+        shouldCancel: (() -> Boolean)? = null,
+        /** True when the caller already holds [RunCoordinator] (automation). */
+        gateHeld: Boolean = false,
+        /**
+         * True when this phase may own the live Processing screen.
+         *
+         * A scheduled run has nobody watching and a run that has just finished
+         * its app phase must keep that phase's summary on screen until the
+         * device phase replaces it, so automation passes false and reports
+         * through the notification instead.
+         */
+        track: Boolean = true
+    ): PreRestoreBackup.DeviceCapture {
+        // The switch in Settings decides whether a restore is preceded by a
+        // backup at all, and it is OFF by default. Asked HERE rather than at
+        // each call site, so a restore cannot skip the question: both tabs (the
+        // Migrate tab and the automation runner) reach this one function, which
+        // is the same rule that already makes "what may be captured" a single
+        // shared implementation (invariant 18).
+        if (!InstallerPolicy.isPreRestoreBackupEnabled(context)) {
+            DroidVaultLogger.i(
+                "Restore",
+                "before-restore backup: off in Settings — restoring from the archives already in the vault"
+            )
+            return PreRestoreBackup.DeviceCapture(disabled = true)
+        }
+        val wanted = linkedSetOf<DeviceDataItem>()
+        val skipped = linkedMapOf<DeviceDataItem, String>()
+        // A Folders item with no folder picked would run, pack nothing and
+        // report a failure. There is nothing to capture and nothing to protect,
+        // so it is left out of this phase rather than turned into a warning the
+        // user cannot act on.
+        val foldersEnabled =
+            BackupConfigFolders.sanitize(folderPaths).isNotEmpty()
+        items.forEach { item ->
+            if (item == DeviceDataItem.FOLDERS && !foldersEnabled) {
+                skipped[item] = PreRestoreBackup.deviceSkipReason(item)
+                return@forEach
+            }
+            if (PreRestoreBackup.deviceItemToCapture(item, liveRows(context, item))) {
+                wanted.add(item)
+            } else {
+                skipped[item] = PreRestoreBackup.deviceSkipReason(item)
+            }
+        }
+        skipped.forEach { (item, reason) ->
+            DroidVaultLogger.i("Restore", "before-restore backup: ${item.label} left alone — $reason")
+        }
+        if (wanted.isEmpty()) {
+            DroidVaultLogger.i(
+                "Restore",
+                "before-restore backup: nothing on the phone to save for ${items.size} item(s)"
+            )
+            return PreRestoreBackup.DeviceCapture(skipped = skipped)
+        }
+        val failures = LinkedHashMap<DeviceDataItem, String>()
+        val owner = "pre-restore-dev-${System.nanoTime()}"
+        val tracked = track && ProgressTracker.startDevicePhase(
+            ownerId = owner,
+            op = com.phoenix.droidvault.models.LiveOp.BACKUP,
+            itemLabels = wanted.map { it.label },
+            title = "Backing up before the restore",
+            interactive = interactive,
+            // Fresh run: the restore's own phase starts after this one ends.
+            attach = false
+        )
+        try {
+            runOperation(
+                context = context,
+                isBackup = true,
+                doSms = DeviceDataItem.MESSAGES in wanted,
+                doCall = DeviceDataItem.CALLS in wanted,
+                doContacts = DeviceDataItem.CONTACTS in wanted,
+                doWifi = DeviceDataItem.WIFI in wanted,
+                doWallpaper = DeviceDataItem.WALLPAPER in wanted,
+                doBluetooth = DeviceDataItem.BLUETOOTH in wanted,
+                savedPath = savedPath,
+                doFolders = DeviceDataItem.FOLDERS in wanted,
+                folderPaths = folderPaths,
+                onItemFailure = { label, reason ->
+                    // The label is the pipeline's own item name; map it back so
+                    // the run screen and the log speak the same vocabulary.
+                    DeviceDataItem.fromLabel(label)?.let { failures[it] = reason }
+                    DroidVaultLogger.w(
+                        "Restore",
+                        "before-restore backup: $label could not be saved — $reason"
+                    )
+                },
+                shouldCancel = shouldCancel,
+                gateHeld = gateHeld,
+                updateState = updateState
+            )
+        } finally {
+            if (tracked) ProgressTracker.endRun(owner)
+        }
+        return PreRestoreBackup.DeviceCapture(
+            captured = wanted - failures.keys,
+            skipped = skipped,
+            failed = failures
+        )
+    }
+
+    /**
+     * How many rows the live store holds for one device item, or null when it
+     * could not be measured.
+     *
+     * In-process ContentResolver counts, not `content query` through the root
+     * shell: a `content` invocation costs ~1000 ms on the reference device
+     * whatever it touches (§2.113), and this runs before every restore. Only
+     * the three items whose backup packs an archive from an empty source are
+     * measured — see [com.phoenix.droidvault.models.PreRestoreBackup].
+     *
+     * Null is a real answer here (unknown), never a stand-in for zero: a store
+     * that cannot be read must not be reported as empty, because the whole
+     * point of the probe is to decide whether overwriting its archive is safe.
+     */
+    private fun liveRows(context: Context, item: DeviceDataItem): Int? {
+        val uris = when (item) {
+            DeviceDataItem.MESSAGES -> listOf(
+                Telephony.Sms.CONTENT_URI,
+                Telephony.Mms.CONTENT_URI
+            )
+            DeviceDataItem.CALLS -> listOf(CallLog.Calls.CONTENT_URI)
+            DeviceDataItem.CONTACTS -> listOf(ContactsContract.Contacts.CONTENT_URI)
+            else -> return null
+        }
+        var total = 0
+        for (uri in uris) {
+            val rows = try {
+                context.contentResolver.query(
+                    uri, arrayOf(android.provider.BaseColumns._ID), null, null, null
+                )?.use { it.count }
+            } catch (e: Exception) {
+                DroidVaultLogger.w(
+                    "Restore",
+                    "before-restore backup: could not count ${item.label} — ${e.javaClass.simpleName}"
+                )
+                return null
+            }
+            if (rows == null) return null
+            total += rows
+        }
+        return total
     }
 
     /**

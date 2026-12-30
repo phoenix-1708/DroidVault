@@ -8,6 +8,7 @@ import com.phoenix.droidvault.models.ProgressReducer
 import com.phoenix.droidvault.models.ProgressState
 import com.phoenix.droidvault.models.EngineEvent
 import com.phoenix.droidvault.models.TrackerEvent
+import com.phoenix.droidvault.models.enginePartState
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -206,15 +207,8 @@ object ProgressTracker {
                         TrackerEvent.Part(
                             pkg = event.pkg,
                             part = event.part,
-                            state = when (event.state) {
-                                2 -> PartState.DONE
-                                3 -> PartState.SKIPPED
-                                4 -> {
-                                    sawPartFailure = true
-                                    PartState.FAILED
-                                }
-                                1 -> PartState.RUNNING
-                                else -> PartState.PENDING
+                            state = enginePartState(event.state).also {
+                                if (it == PartState.FAILED) sawPartFailure = true
                             },
                             reason = event.reason,
                         )
@@ -438,9 +432,9 @@ object ProgressTracker {
 
     fun prepare(message: String, pct: Int) = onEvent(TrackerEvent.Prepare(message, pct))
 
-    fun complete(title: String, subtitle: String) {
+    fun complete(title: String, subtitle: String, cancelled: Boolean = false) {
         stopPolling()
-        onEvent(TrackerEvent.Completed(title, subtitle))
+        onEvent(TrackerEvent.Completed(title, subtitle, cancelled))
     }
 
     fun fail(title: String, message: String) {

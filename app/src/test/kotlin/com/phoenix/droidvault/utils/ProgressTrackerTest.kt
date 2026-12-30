@@ -579,6 +579,55 @@ class ProgressTrackerTest {
     }
 
     @Test
+    fun `a cancelled run is not upgraded by the completion that follows it`() {
+        // The engine obeys a cancel by stopping at a safe point and exiting 0,
+        // so `BackendExited(success)` — and on a full run, `GlobalDone` — arrive
+        // after the cancel and used to overwrite "Operation Cancelled" with
+        // "Completed / Finished (exit confirmed)". Measured on the reference
+        // device: a cancelled protective backup then read as a captured archive,
+        // and the restore it protected ran on a half-written one (§4.22).
+        val cancelled = ProgressReducer.reduce(
+            startState(),
+            TrackerEvent.Completed(
+                "Operation Cancelled",
+                "Stopped. Finished apps are kept.",
+                cancelled = true
+            )
+        ) as ProgressState.Done
+        assertTrue(cancelled.cancelled)
+
+        val afterExit = ProgressReducer.reduce(
+            cancelled,
+            TrackerEvent.Completed("Completed", "Finished (exit confirmed)")
+        ) as ProgressState.Done
+        assertEquals("Operation Cancelled", afterExit.title)
+        assertTrue(afterExit.cancelled)
+        // The queued apps are still not-reached, not successes.
+        assertEquals(0, afterExit.okCount)
+    }
+
+    @Test
+    fun `a finished run's later completion still settles the rows`() {
+        // The guard is about cancellation only: a normal run's second terminal
+        // event must keep working, or a completed backup would freeze mid-run.
+        var s = ProgressReducer.reduce(
+            startState(),
+            TrackerEvent.AppStarted("com.a", "Alpha", 1, 2, 50, "")
+        ) as ProgressState.Running
+        s = ProgressReducer.reduce(
+            s,
+            TrackerEvent.AppDone("com.a")
+        ) as ProgressState.Running
+        val done = ProgressReducer.reduce(
+            s,
+            TrackerEvent.Completed("Completed", "Total Size: 1.0 MB")
+        ) as ProgressState.Done
+        assertFalse(done.cancelled)
+        assertEquals("Completed", done.title)
+        assertEquals("Total Size: 1.0 MB", done.subtitle)
+    }
+
+    @Test
     fun `skipped install counts as prepared and settles the row`() {
         val s = ProgressReducer.reduce(
             startState(),

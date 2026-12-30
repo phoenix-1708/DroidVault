@@ -527,7 +527,7 @@ object AutomationRunner {
                 // empty-plan skip above already returned when there is no
                 // device data either).
             } else {
-            MigratorManager.runDynamicOperation(
+            val outcome = MigratorManager.runDynamicOperation(
                 context = context,
                 state = state,
                 selectedApps = engineApps,
@@ -542,6 +542,58 @@ object AutomationRunner {
                 // This runner already holds the shared gate (no re-entrancy).
                 gateHeld = true
             )
+            if (!outcome.started) {
+                // The app phase never ran: the run refused itself before the
+                // engine started (a stale engine, a busy tracker, or the
+                // pre-restore backup it could not finish). Recording the PLAN
+                // as success here is the exact defect §4.22 names — a verdict
+                // from something that never observed the work — and it is the
+                // scheduled path, where nobody was watching the screen.
+                // A cancel is the user's own decision, not a failure of the
+                // work: the run stopped where it was told to and nothing was
+                // changed. It gets CANCELLED with the reason said plainly, so a
+                // deliberate stop cannot read as a defect in the history row.
+                // The run's own outcome says whether the engine obeyed a stop
+                // request; the flag is a fallback for a stop that landed before
+                // the engine began. The flag alone is not enough — the engine
+                // clears it, so a cancel could arrive here looking like a fault.
+                val cancelled = outcome.cancelled || isCancelRequested()
+                val verdict = if (cancelled) ResultState.CANCELLED else ResultState.FAILED
+                val reason = if (cancelled) {
+                    "cancelled by user before this app was processed"
+                } else {
+                    "the run did not start (see the log for why)"
+                }
+                plan.entries.filter { !it.skipped }.forEach { e ->
+                    execution.apps.add(
+                        com.phoenix.droidvault.models.AppHistoryRecord(
+                            packageName = e.packageName,
+                            appName = e.label,
+                            ruleId = e.ruleId,
+                            requested = e.requested,
+                            processed = emptySet(),
+                            result = verdict,
+                            reason = reason
+                        )
+                    )
+                }
+                execution.result = verdict
+                execution.errorSummary = if (cancelled) {
+                    "Cancelled by user"
+                } else {
+                    "The run did not start. Nothing was changed."
+                }
+                updateProgress(
+                    if (cancelled) "Cancelled" else "Run stopped",
+                    execution.errorSummary,
+                    100
+                )
+                // Recorded here rather than at the tail: this is a return, and
+                // a run that refused itself before touching anything must still
+                // reach History (the same ordering the free-space refusal uses).
+                finishExecution(context, execution)
+                return execution
+            }
             }
             // Automation runs change the same on-disk state the Migrate tab
             // reads (backups written / restored). Drop MigratorManager's fetch
@@ -833,6 +885,74 @@ object AutomationRunner {
             updateProgress(title, "Nothing left to process", 100)
             return
         }
+
+        // ---- The backup that runs immediately before a restore -------------
+        //
+        // A device restore reads an archive back into the provider. If that
+        // archive was written weeks ago the phone ends up with weeks-old
+        // messages and calls while the current ones exist only in a file, so
+        // every device restore is preceded by a backup of the same items into
+        // the same folder — and the restore then reads what this run just
+        // wrote.
+        //
+        // The same shared rule as the Migrate tab (invariant 18): one function
+        // decides what may be captured (`PreRestoreBackup`), and one pipeline
+        // writes it (`DeviceManager.runOperation`, through
+        // `captureBeforeRestore`). Items the phone holds nothing of are left
+        // alone — packing an empty Messages archive over the only copy is
+        // exactly what a restore after a flash must never do.
+        //
+        // Untracked on purpose: this phase runs BEFORE the device phase owns
+        // the Processing screen, so a tracked pseudo-run here would either
+        // wipe a preceding app phase's summary early or collide with the
+        // restore's own `startDevicePhase` for the same owner slot. Progress
+        // still reaches the shade notification through [updateProgress].
+        if (!isBackup) {
+            val capture = try {
+                DeviceManager.captureBeforeRestore(
+                    context = context,
+                    items = finalSet,
+                    folderPaths = folderPaths,
+                    savedPath = resolveSavedPath(context),
+                    interactive = interactive,
+                    updateState = { step, prog ->
+                        updateProgress("Backing up before the restore", step, prog)
+                    },
+                    shouldCancel = { isCancelRequested() },
+                    // This runner already holds the shared gate.
+                    gateHeld = true,
+                    track = false
+                )
+            } catch (e: DeviceManager.DeviceDataCancelled) {
+                execution.result = ResultState.CANCELLED
+                execution.errorSummary = "Cancelled by user"
+                markUnprocessedDeviceItems(execution, finalSet, "cancelled by user")
+                updateProgress("Device Data", "Stopped. Finished items are kept.", 100)
+                return
+            }
+            DroidVaultLogger.i(
+                "Automation",
+                "before-restore backup for '${execution.configName}': ${capture.summary()}"
+            )
+            // A device restore MERGES into the provider, so a failed capture
+            // cannot destroy what is on the phone — it only means this restore
+            // reads the older archive. Said out loud rather than swallowed: the
+            // one thing the user must not believe is that their phone was
+            // saved when it was not.
+            if (capture.failed.isNotEmpty()) {
+                val note = capture.failed.entries.joinToString("; ") { (item, reason) ->
+                    com.phoenix.droidvault.models.PreRestoreBackup.deviceCaptureFailed(item, reason)
+                }
+                DroidVaultLogger.w(
+                    "Automation",
+                    "before-restore backup incomplete for '${execution.configName}': $note"
+                )
+                execution.errorSummary = listOf(execution.errorSummary, note)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+            }
+        }
+
         // Live per-item progress: one pseudo app per item on the Processing
         // screen (attached after the app phase for mixed runs, fresh run for
         // device-only configs). When another live run owns the bus the phase

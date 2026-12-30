@@ -215,6 +215,11 @@ data class AppState(
     val allowFastInstall: Boolean = false,
     val allowSsaidRestore: Boolean = false,
     val allowPermRestore: Boolean = false,
+    // Back up the live state immediately before restoring it (invariant 80).
+    // OFF by default: a restore is then a restore, and this switch is the one
+    // place the user decides otherwise. Read by both tabs through
+    // InstallerPolicy, so this field only mirrors it for the UI.
+    val preRestoreBackup: Boolean = false,
     // Automation label filter for the Migrate list (null = no filter).
     val filterLabelId: String? = null,
     // True after an SMS restore completes: the messaging role handoff kills our

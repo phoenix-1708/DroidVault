@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -848,6 +849,57 @@ fun SettingsTab(
                     },
                     onDisable = { viewModel.setPermRestoreAllowed(false) }
                 )
+                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+
+                // --- What a restore DOES, as opposed to what it is allowed to
+                // disclose. Not a consent, so it gets no confirmation dialog:
+                // turning it on makes the run longer and safer, never weaker.
+                // OFF by default — restore means restore — and both tabs ask
+                // the same accessor (InstallerPolicy), so this switch is the one
+                // place the answer lives.
+                Text(
+                    "Restoring",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable {
+                            viewModel.setPreRestoreBackupEnabled(!uiState.preRestoreBackup)
+                        }
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    DvIconBadge(
+                        role = DvRole.Backup,
+                        icon = Icons.Default.Backup,
+                        containerSize = 40.dp,
+                        iconSize = 20.dp,
+                        contentDescription = "Back up before restoring"
+                    )
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Back up before restoring",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            "Off by default. A fresh backup of what is on the phone is written " +
+                                "first, so a restore cannot bring back older data.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = uiState.preRestoreBackup,
+                        onCheckedChange = { viewModel.setPreRestoreBackupEnabled(it) }
+                    )
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
 
                 // --- Permissions self-check: live freshness of the standing

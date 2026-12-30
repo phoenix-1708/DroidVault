@@ -14,6 +14,23 @@ enum class LiveOp { BACKUP, RESTORE }
 
 enum class PartState { PENDING, RUNNING, DONE, SKIPPED, FAILED }
 
+/**
+ * The engine's `ACTION:PART|...|STATE:` wire value, decoded in ONE place.
+ *
+ * The numeric states are a wire format between the Rust engine and the app, and
+ * two readers of it had already started to exist: the progress tracker's display
+ * mapping, and the run verdict (which must notice a failed part, because a
+ * backup that loses a part still reports `GLOBAL_DONE`). A second copy is a
+ * second contract, and the one nobody tests is the one that drifts (§4.29).
+ */
+fun enginePartState(state: Int): PartState = when (state) {
+    1 -> PartState.RUNNING
+    2 -> PartState.DONE
+    3 -> PartState.SKIPPED
+    4 -> PartState.FAILED
+    else -> PartState.PENDING
+}
+
 enum class RunPhase { PREPARING, PROCESSING, FINALIZING }
 
 /** Canonical part keys shared with the backend (DroidVault.sh PART: field). */
@@ -408,6 +425,17 @@ sealed class ProgressState {
         val subtitle: String,
         val apps: List<AppProgress>,
         val interactive: Boolean = true,
+        /**
+         * The user stopped this run (it did not finish on its own).
+         *
+         * Carried as state rather than read off the title because a cancelled
+         * run's engine exits **0**, and the completion line that follows it
+         * would otherwise report "Completed / Finished (exit confirmed)" over
+         * work that deliberately stopped half way — measured on the reference
+         * device, where a cancelled protective backup then read as a captured
+         * archive.
+         */
+        val cancelled: Boolean = false,
     ) : ProgressState() {
         val okCount: Int get() = apps.count { !it.hasFailure && it.summaryState == PartState.DONE }
         val failedCount: Int get() = apps.count { it.hasFailure }
@@ -560,6 +588,11 @@ object ProgressReducer {
             is TrackerEvent.Completed -> {
                 val doneState = state as? ProgressState.Done
                 val failedState = state as? ProgressState.Failed
+                // A cancelled run is over, and nothing that arrives afterwards
+                // may upgrade it. The engine stops at a safe point and exits 0,
+                // so the exit line is indistinguishable from a clean finish
+                // unless the verdict already recorded is what wins here.
+                if (doneState?.cancelled == true && !event.cancelled) return doneState
                 ProgressState.Done(
                     op = running?.op ?: doneState?.op ?: failedState?.op ?: LiveOp.BACKUP,
                     title = event.title,
@@ -570,6 +603,7 @@ object ProgressReducer {
                     apps = (running?.apps ?: doneState?.apps ?: failedState?.apps ?: emptyList())
                         .map { if (event.cancelled) it else settleApp(it) },
                     interactive = running?.interactive ?: doneState?.interactive ?: failedState?.interactive ?: true,
+                    cancelled = event.cancelled,
                 )
             }
 

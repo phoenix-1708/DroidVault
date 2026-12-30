@@ -2277,17 +2277,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // arguments the run is about to use. A selection cached anywhere else
         // could disagree with what actually runs, and the gate would then be
         // guarding a different restore than the one that starts.
+        // The plan this restore will execute, read from the arguments the run
+        // is about to use. Both the integrity gate and the pre-restore backup
+        // are asked about THIS set, so neither can guard a different run.
+        val restoreItems: Set<com.phoenix.droidvault.models.DeviceDataItem> = if (isBackup) {
+            emptySet()
+        } else buildSet {
+            if (doSms) add(com.phoenix.droidvault.models.DeviceDataItem.MESSAGES)
+            if (doCall) add(com.phoenix.droidvault.models.DeviceDataItem.CALLS)
+            if (doContacts) add(com.phoenix.droidvault.models.DeviceDataItem.CONTACTS)
+            if (doWifi) add(com.phoenix.droidvault.models.DeviceDataItem.WIFI)
+            if (doWallpaper) add(com.phoenix.droidvault.models.DeviceDataItem.WALLPAPER)
+            if (doBluetooth) add(com.phoenix.droidvault.models.DeviceDataItem.BLUETOOTH)
+            if (doFolders) add(com.phoenix.droidvault.models.DeviceDataItem.FOLDERS)
+        }
         if (!isBackup) {
-            val wanted = buildSet {
-                if (doSms) add(com.phoenix.droidvault.models.DeviceDataItem.MESSAGES)
-                if (doCall) add(com.phoenix.droidvault.models.DeviceDataItem.CALLS)
-                if (doContacts) add(com.phoenix.droidvault.models.DeviceDataItem.CONTACTS)
-                if (doWifi) add(com.phoenix.droidvault.models.DeviceDataItem.WIFI)
-                if (doWallpaper) add(com.phoenix.droidvault.models.DeviceDataItem.WALLPAPER)
-                if (doBluetooth) add(com.phoenix.droidvault.models.DeviceDataItem.BLUETOOTH)
-                if (doFolders) add(com.phoenix.droidvault.models.DeviceDataItem.FOLDERS)
-            }
-            val blocked = restoreBlockedByDevice(_verification.value, wanted)
+            val blocked = restoreBlockedByDevice(_verification.value, restoreItems)
             if (blocked != null) {
                 // Written down as well as shown. The refusal is the whole point of
                 // the gate and a toast is gone in two seconds, so without this the
@@ -2336,18 +2341,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // notification's Cancel action both work for manual runs.
         AutomationRunner.clearCancel()
         val trackerOwner = "manual-dev-${System.nanoTime()}"
-        val tracked = ProgressTracker.startDevicePhase(
-            ownerId = trackerOwner,
-            op = if (isBackup) com.phoenix.droidvault.models.LiveOp.BACKUP else com.phoenix.droidvault.models.LiveOp.RESTORE,
-            itemLabels = selectedItems,
-            title = title,
-            interactive = true,
-            attach = false
-        )
+        // Started inside the run, not here: a restore first writes a backup of
+        // what the phone holds now, and that phase owns the Processing screen
+        // until it ends. Two sequential phases, two clean runs — never two
+        // writers under one progress owner.
+        var tracked = false
 
         viewModelScope.launch(Dispatchers.IO) {
             val pkg = context.packageName
+            var cancelled = false
             try {
+                // ---- The backup that runs immediately before a restore -----
+                //
+                // A device restore reads an archive back into the provider. If
+                // that archive was written weeks ago the phone ends up with
+                // weeks-old messages and calls while the current ones exist
+                // only in a file, so the restore is preceded by a backup of the
+                // same items into the same folder and then reads what this run
+                // just wrote.
+                //
+                // Items the phone holds nothing of are left alone (packing an
+                // empty Messages archive over the only copy is what a
+                // restore-after-a-flash must never do), and the decision lives
+                // in one shared, tested place — `PreRestoreBackup`.
+                if (!isBackup && restoreItems.isNotEmpty()) {
+                    // null means the run was cancelled mid-capture; the restore
+                    // never starts. Nothing on the phone has been touched, so the
+                    // honest report is "cancelled", not "failed".
+                    val capture = try {
+                        DeviceManager.captureBeforeRestore(
+                            context = context,
+                            items = restoreItems,
+                            folderPaths = folderPaths,
+                            savedPath = _savedPath.value,
+                            interactive = true,
+                            updateState = { step, prog ->
+                                _uiState.value =
+                                    _uiState.value.copy(currentStep = step, progress = prog)
+                                updateProgressNotification(
+                                    "Backing up before the restore", step, prog
+                                )
+                            },
+                            shouldCancel = {
+                                com.phoenix.droidvault.utils.AutomationRunner.isCancelRequested()
+                            }
+                        )
+                    } catch (e: DeviceManager.DeviceDataCancelled) {
+                        null
+                    }
+                    if (capture == null) {
+                        withContext(Dispatchers.Main) {
+                            cancelNotification()
+                            _uiState.value = _uiState.value.copy(
+                                isRunning = false,
+                                currentAction = "Cancelled",
+                                currentStep = "Operation cancelled — nothing was restored",
+                                progress = 100
+                            )
+                        }
+                        return@launch
+                    }
+                    DroidVaultLogger.i("Restore", "before-restore backup: ${capture.summary()}")
+                    // A device restore MERGES into the provider (Messages and
+                    // Calls dedupe, Contacts and Wi-Fi add), so a failed capture
+                    // cannot destroy what is on the phone — it only means the
+                    // restore reads the older archive. Said out loud for the
+                    // item, never silently.
+                    capture.failed.forEach { (item, reason) ->
+                        context.safeToast(
+                            com.phoenix.droidvault.models.PreRestoreBackup
+                                .deviceCaptureFailed(item, reason)
+                        )
+                    }
+                }
+                tracked = ProgressTracker.startDevicePhase(
+                    ownerId = trackerOwner,
+                    op = if (isBackup) com.phoenix.droidvault.models.LiveOp.BACKUP else com.phoenix.droidvault.models.LiveOp.RESTORE,
+                    itemLabels = selectedItems,
+                    title = title,
+                    interactive = true,
+                    attach = false
+                )
                 // Free-space pre-flight for MANUAL device-data backups (audit
                 // A-21): Folders can be huge; refuse up-front with a clear
                 // message instead of per-file ENOSPC mid-archive. -1 = df
@@ -2365,7 +2439,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
 
-                var cancelled = false
                 var lastTrackedItem: String? = null
                 // Per-item failures reported BY the pipeline (Messages refused
                 // to read its store, a backup produced no archive, …). The
@@ -4998,13 +5071,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         com.phoenix.droidvault.utils.InstallerPolicy.setPermRestore(getApplication(), allowed)
         _uiState.update { it.copy(allowPermRestore = allowed) }
     }
+
+    /**
+     * The switch that makes every restore back up what it is about to overwrite.
+     *
+     * Persisted through [com.phoenix.droidvault.utils.InstallerPolicy] and read
+     * by the RUN, not by this UI field: `MigratorManager` and `DeviceManager`
+     * ask the policy object at the moment they need it, so a run that starts
+     * while Settings is open uses the value on disk rather than a stale copy
+     * (§4.18 — one gate, one implementation). The state field here is only what
+     * the switch renders.
+     */
+    fun setPreRestoreBackupEnabled(enabled: Boolean) {
+        com.phoenix.droidvault.utils.InstallerPolicy.setPreRestoreBackup(getApplication(), enabled)
+        _uiState.update { it.copy(preRestoreBackup = enabled) }
+    }
+
     fun loadConsentState() {
         val app = getApplication<Application>()
         _uiState.update {
             it.copy(
                 allowFastInstall = com.phoenix.droidvault.utils.InstallerPolicy.isFastInstallAllowed(app),
                 allowSsaidRestore = com.phoenix.droidvault.utils.InstallerPolicy.isSsaidAllowed(app),
-                allowPermRestore = com.phoenix.droidvault.utils.InstallerPolicy.isPermRestoreAllowed(app)
+                allowPermRestore = com.phoenix.droidvault.utils.InstallerPolicy.isPermRestoreAllowed(app),
+                preRestoreBackup = com.phoenix.droidvault.utils.InstallerPolicy.isPreRestoreBackupEnabled(app)
             )
         }
     }
