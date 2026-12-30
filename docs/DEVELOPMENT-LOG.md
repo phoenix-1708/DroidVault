@@ -100,6 +100,36 @@ against base `3853205` with **zero conflicts**, both sides verified intact:
   force-push; remote was a direct ancestor). The user's main checkout was not
   touched.
 
+### 2.7 Docs sync for other agents (`e508b8a` + this entry)
+
+- Tracked docs (`README.md`, `docs/STABILITY.md`, `docs/AUTOMATION.md`,
+  `docs/SETUP.md`, `CREDITS.md`, `Privacy.md`) updated to current state; this
+  log created (commit `e508b8a`).
+- **Local-only docs also updated** (they are gitignored in the user's main
+  checkout at `/home/hari/Storage/andorracode/DroidVault` and cannot be pushed
+  from here — the user's checkout holds them):
+  - **`AGENTS.md`**: new "Verified 2026-12-30" intro entry; the stale "No Git
+    metadata" note replaced with the current git reality (worktree pattern,
+    remote, gitignored local docs); **invariant 81** added (a vault mutation
+    ACQUIRES the gate — the `migrateFolder` check-then-act race, AUDIT §2.117);
+    source map refreshed (104 main / 82 test Kotlin files, 17 Rust modules,
+    947 Kotlin `@Test`s) with the motion layer (`DvMotion`/`DvHaptics`/
+    `DvTransitions`) and pre-restore-backup files added; doc list now includes
+    this log.
+  - **`AUDIT.md`**: findings **§2.117** (vault-move gate race), **§2.118**
+    (onboarding permission re-ask), **§2.119** (motion audit: shipped phases
+    1–3, parked phase 4); §1 open-findings row for the parked phase 4; §3
+    resolution section "Unreleased — after 4.0.1 (2026-12-30)" summarising
+    §2.116–§2.119 and the device verification.
+- `master` (docs commit) pushed to GitHub again — see §2.8 below.
+
+### 2.8 Final push
+
+- The docs work (`e508b8a` plus this log update) was pushed to
+  `github.com/phoenix-1708/DroidVault`; `master` fast-forwarded from `57d022a`,
+  no force-push. Verify the exact tip with `git ls-remote origin master` —
+  remote state is authoritative, not this file.
+
 ---
 
 ## 3. Environment notes for agents working here
