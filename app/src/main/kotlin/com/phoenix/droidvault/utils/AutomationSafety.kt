@@ -23,12 +23,22 @@ object AutomationSafety {
         val error: ErrorCode get() = if (ok) ErrorCode.NONE else ErrorCode.STORAGE_FULL
     }
 
-    /** Pure gate: callers pass the measured free KB so tests need no shell. */
-    fun evaluateSpace(freeKb: Long): SpaceStatus = SpaceStatus(
-        availableKb = freeKb,
-        ok = freeKb >= MIN_FREE_KB,
-        warn = freeKb in MIN_FREE_KB until WARN_FREE_KB
-    )
+    /**
+     * Pure gate: callers pass the measured free KB so tests need no shell.
+     *
+     * A negative reading is [freeSpaceKb]'s "no answer" sentinel, not an empty
+     * disk. Treating it as 0 refused every scheduled backup whenever `df`
+     * hiccuped — the opposite of what the probe's contract promises, and of
+     * the manual paths, which all skip the gate when the reading is -1. The
+     * backend's own ENOSPC handling remains the backstop.
+     */
+    fun evaluateSpace(freeKb: Long): SpaceStatus =
+        if (freeKb < 0L) SpaceStatus(availableKb = freeKb, ok = true, warn = false)
+        else SpaceStatus(
+            availableKb = freeKb,
+            ok = freeKb >= MIN_FREE_KB,
+            warn = freeKb in MIN_FREE_KB until WARN_FREE_KB
+        )
 
     /**
      * Free space (KB) of the filesystem containing [path], via `df -k -P`.

@@ -39,6 +39,17 @@ class AutomationSafetyTest {
         assertFalse(AutomationSafety.evaluateSpace(AutomationSafety.MIN_FREE_KB - 1).ok)
     }
 
+    @Test fun spaceGateAllowsWhenProbeFailed() {
+        // -1 is "df did not answer", not "the disk is full". Refusing here made
+        // a scheduled backup fail every time the probe hiccuped, while every
+        // manual path skipped the gate on the same reading.
+        val s = AutomationSafety.evaluateSpace(-1L)
+        assertTrue(s.ok)
+        assertFalse(s.warn)
+        assertEquals(-1L, s.availableKb)
+        assertEquals(ErrorCode.NONE, s.error)
+    }
+
     @Test fun appRecordRoundtrip() {
         val rec = AppHistoryRecord(
             packageName = "com.example.app",
