@@ -125,19 +125,28 @@ class DuOutputParseTest {
             "the shared du reader must take the first whitespace-separated field",
             src.substring(readerBody).contains(fieldSplit)
         )
-        // Each `du` result is consumed either by duKb itself or by a
-        // `forEach { line -> ... }` that must split it.
-        val duResultConsumers = Regex("""probe\.forEach\s*\{\s*line\s*->""").findAll(src).count()
-        // 3 since the KEEP-import progress probe was added (it measures the
-        // already-in-the-vault app dirs so a keep import's label can reach the
-        // total). Every one of them splits on whitespace, which is what the
-        // count guards; a new probe that parses `du` differently fails here.
-        assertEquals(
-            "every multi-path `du` probe must consume each result line by splitting " +
-                "it on whitespace",
-            3,
-            duResultConsumers
+        // Each `du` result is consumed by a `probe.forEach { line -> ... }`
+        // block, and EVERY such block must split the line on whitespace.
+        // Counted by inspecting the block instead of pinning how many blocks
+        // exist, so adding another legitimate probe does not fail the build
+        // while a probe that reads `du` output unsplit still does.
+        val block = Regex("""probe\.forEach\s*\{\s*line\s*->""")
+        val blocks = block.findAll(src).toList()
+        assertTrue(
+            "no multi-path `du` probe consumer was found — the guard would be vacuous",
+            blocks.isNotEmpty()
         )
+        for (m in blocks) {
+            // The body of a `forEach { ... }` ends at the matching brace; take
+            // a bounded lookahead from the match to the next `}` at column 12+.
+            val body = src.substring(m.range.last, minOf(src.length, m.range.last + 900))
+            assertTrue(
+                "a multi-path `du` probe consumes its lines without splitting on " +
+                    "whitespace: `du -sk` prints `<kb><TAB><path>` and a whole-line " +
+                    "toLongOrNull() yields 0:\n" + body.lineSequence().take(8).joinToString("\n"),
+                body.contains(fieldSplit)
+            )
+        }
         // duKb itself, the two multi-path probes, and the two other readers of a
         // whitespace-separated shell answer (the export part-size probe and the
         // import header parse). Counted rather than pinned to 3 so an unrelated

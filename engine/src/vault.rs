@@ -60,13 +60,6 @@ pub fn has_archive(dir: &Path, base: &str) -> bool {
     existing_archive(dir, base).is_some()
 }
 
-/// The sidecar that carries an archive's digest.
-pub fn sidecar_name(archive: &Path) -> PathBuf {
-    let mut name = archive.as_os_str().to_os_string();
-    name.push(".sha256");
-    PathBuf::from(name)
-}
-
 /// Whether a file name is an archive, under either extension.
 ///
 /// The vault index and the transfer packer both filter on this, and a filter

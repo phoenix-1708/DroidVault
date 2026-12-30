@@ -910,7 +910,7 @@ object AutomationStore {
         }
     }
 
-    // ---------- export / import (schema v1; never secrets/backups) ----------
+    // ---------- export / import (schema 2; accepts legacy schema 1; never secrets/backups) ----------
 
     fun exportJson(context: Context): JSONObject {
         // Schedules reference configs by NAME so imports resolve on any device.

@@ -1,11 +1,18 @@
 # STABILITY — gates, consents, and what remains
 
-## Fail-closed consents (all default OFF)
-| Key (`droidvault_consent_prefs`) | Effect when ON | Backend gate |
-|---|---|---|
-| `allow_fast_install` | verifier-disable + Play-source spoof + dexopt assume-verified | Rust engine `ALLOW_VERIFIER_DISABLE` in `--install-apps`/`--restore` |
-| `allow_ssaid_restore` | Android ID cloning via `settings_ssaid.xml` | Rust SSAID writer requires `ALLOW_SSAID=1`; Kotlin strips comp 5 |
-| `allow_perm_restore` | silent `grant`/`appops set` restore | Rust permission writer requires `ALLOW_PERM=1`; Kotlin strips comp 3 |
+## Consents (`droidvault_consent_prefs`)
+
+The two RESTORE-side consents default **ON** so a fresh install restores a
+migration faithfully out of the box (`InstallerPolicy.kt`); the INSTALL-side
+consent and the pre-restore backup default **OFF**. The backend still fails
+closed if the env prefix is omitted.
+
+| Key | Default | Effect when ON | Backend gate |
+|---|---|---|---|
+| `allow_fast_install` | OFF | verifier-disable + Play-source spoof + dexopt assume-verified | Rust engine `ALLOW_VERIFIER_DISABLE` in `--install-apps`/`--restore` |
+| `allow_ssaid_restore` | ON | Android ID cloning via `settings_ssaid.xml` | Rust SSAID writer requires `ALLOW_SSAID=1`; Kotlin strips comp 5 |
+| `allow_perm_restore` | ON | silent `grant`/`appops set` restore | Rust permission writer requires `ALLOW_PERM=1`; Kotlin strips comp 3 |
+| `pre_restore_backup` | OFF | back up the live state before restoring over it | off = restore reads the vault's existing archive |
 
 Kotlin passes `InstallerPolicy.shellEnv(ctx)` as env prefix to every
 `--backup/--restore/--install-apps` invocation. UI must expose three explicit
