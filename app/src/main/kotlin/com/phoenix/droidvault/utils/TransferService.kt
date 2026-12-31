@@ -58,6 +58,15 @@ data class TransferStatus(
      * it is tested.
      */
     val phaseLabel: String = "",
+    /**
+     * Total bytes of the ONE export being imported, or 0 when not measured.
+     *
+     * Carried on the status rather than recomputed by the screen: the Import
+     * page used to sum every export on the phone, so the displayed transfer
+     * rate was multiplied by the number of rows in the list. Zero means "not
+     * measured", which hides the rate instead of guessing from a default.
+     */
+    val totalBytes: Long = 0L,
     val running: Boolean = false
 ) {
     /** True only once something real has happened. */
@@ -84,9 +93,15 @@ object TransferBus {
     @Volatile
     private var cancelFlag: AtomicBoolean? = null
 
-    internal fun begin(op: TransferOp, flag: AtomicBoolean) {
+    internal fun begin(op: TransferOp, flag: AtomicBoolean, totalBytes: Long = 0L) {
         cancelFlag = flag
-        _status.value = TransferStatus(op = op, percent = -1, detail = "Starting…", running = true)
+        _status.value = TransferStatus(
+            op = op,
+            percent = -1,
+            detail = "Starting…",
+            totalBytes = if (op == TransferOp.IMPORT) totalBytes else 0L,
+            running = true
+        )
     }
 
     internal fun report(percent: Int, detail: String, phase: TransferPhase) {
@@ -196,6 +211,7 @@ class TransferService : Service() {
         val split = intent.getLongExtra(EXTRA_SPLIT, 0L)
         val merge = intent.getStringExtra(EXTRA_MERGE)
         val countsJson = intent.getStringExtra(EXTRA_COUNTS)
+        val totalBytes = intent.getLongExtra(EXTRA_TOTAL_BYTES, 0L)
         // The SAF picker's private copy of the chosen archive. Freed here
         // rather than in the ViewModel, because the ViewModel may not outlive
         // this run and a multi-gigabyte cache file is not something to leave to
@@ -204,7 +220,7 @@ class TransferService : Service() {
 
         val flag = AtomicBoolean(false)
         val operation = TransferOp.valueOf(op)
-        TransferBus.begin(operation, flag)
+        TransferBus.begin(operation, flag, totalBytes)
         AutomationRunner.clearCancel()
 
         job = scope.launch {
@@ -386,6 +402,7 @@ class TransferService : Service() {
         const val EXTRA_MERGE = "merge"
         const val EXTRA_COUNTS = "counts"
         const val EXTRA_STAGED = "staged"
+        const val EXTRA_TOTAL_BYTES = "totalBytes"
         const val ACTION_CANCEL = "com.phoenix.droidvault.CANCEL_TRANSFER"
 
         /** Long enough for any real transfer; the notification is the real net. */
@@ -419,7 +436,8 @@ class TransferService : Service() {
             parts: List<String>,
             merge: VaultTransfer.Merge,
             counts: VaultTransfer.ConfigCounts,
-            stagedCopy: String? = null
+            stagedCopy: String? = null,
+            totalBytes: Long = 0L
         ) {
             ensureChannel(context)
             val i = Intent(context, TransferService::class.java)
@@ -429,6 +447,7 @@ class TransferService : Service() {
                 .putStringArrayListExtra(EXTRA_PARTS, ArrayList(parts))
                 .putExtra(EXTRA_MERGE, merge.name)
                 .putExtra(EXTRA_STAGED, stagedCopy ?: "")
+                .putExtra(EXTRA_TOTAL_BYTES, totalBytes)
                 .putExtra(
                     EXTRA_COUNTS,
                     // ALL FOUR, or the count that decides whether to ask the user

@@ -3784,4 +3784,276 @@ class ConventionGuardTest {
             offenders.isEmpty()
         )
     }
+
+    /**
+     * AnimatedVisibility places every DIRECT child at the same origin.
+     *
+     * It assumes the content lambda holds one layout node. A `Column` is a
+     * layout node; three siblings are not — the divider, every row and the
+     * spacer all drew on top of each other as one scrambled line. That shipped
+     * on Manage Backups in both the Device data card and the Exports card,
+     * because the body looked like a vertical list in source and the compiler
+     * had no opinion.
+     *
+     * Guarded because removing the Column leaves code that still compiles and
+     * still renders — just unreadably. Mutation-verified: removing the wrapper
+     * in DeviceDataUi.kt or TransferExportsUi.kt fails this test.
+     */
+    @Test
+    fun `AnimatedVisibility content is one layout child, not siblings stacked at one origin`() {
+        val offenders = mutableListOf<String>()
+        for (file in kotlinSources()) {
+            val raw = codeKeepLines(file.readText())
+            // Keep line numbers, mask string/char contents so braces and words
+            // in text cannot confuse the structural scan.
+            val src = maskStringLiterals(raw)
+            var from = 0
+            while (true) {
+                val idx = src.indexOf("AnimatedVisibility(", from)
+                if (idx < 0) break
+                from = idx + 1
+                var i = idx + "AnimatedVisibility".length
+                var depth = 0
+                var closeParen = -1
+                while (i < src.length) {
+                    when (src[i]) {
+                        '(' -> depth++
+                        ')' -> {
+                            depth--
+                            if (depth == 0) { closeParen = i; break }
+                        }
+                    }
+                    i++
+                }
+                if (closeParen < 0) continue
+                var j = closeParen + 1
+                while (j < src.length && src[j].isWhitespace()) j++
+                if (j >= src.length || src[j] != '{') continue
+                var brace = 0
+                var k = j
+                var closeBrace = -1
+                while (k < src.length) {
+                    when (src[k]) {
+                        '{' -> brace++
+                        '}' -> {
+                            brace--
+                            if (brace == 0) { closeBrace = k; break }
+                        }
+                    }
+                    k++
+                }
+                if (closeBrace < 0) continue
+                val body = src.substring(j + 1, closeBrace)
+                val children = directTopLevelStatements(body)
+                if (children > 1) {
+                    val line = src.substring(0, idx).count { it == '\n' } + 1
+                    offenders += "${file.relativeTo(mainSrc).path}:$line ($children direct children)"
+                }
+            }
+        }
+        assertTrue(
+            "AnimatedVisibility content has multiple direct children — wrap them " +
+                "in a Column/Row/Box or they all draw at the same origin:\n" +
+                offenders.joinToString("\n"),
+            offenders.isEmpty()
+        )
+    }
+
+    /** Replace string/char literal contents with spaces, preserving length and newlines. */
+    private fun maskStringLiterals(src: String): String {
+        val out = StringBuilder(src.length)
+        var i = 0
+        while (i < src.length) {
+            when {
+                src.startsWith("\"\"\"", i) -> {
+                    out.append("   ")
+                    i += 3
+                    while (i < src.length && !src.startsWith("\"\"\"", i)) {
+                        val c = src[i]
+                        out.append(if (c == '\n') '\n' else ' ')
+                        i++
+                    }
+                    if (i < src.length) {
+                        out.append("   ")
+                        i += 3
+                    }
+                }
+                src[i] == '"' -> {
+                    out.append(' ')
+                    i++
+                    while (i < src.length) {
+                        val c = src[i]
+                        out.append(if (c == '\n') '\n' else ' ')
+                        i++
+                        if (c == '\\' && i < src.length) {
+                            out.append(if (src[i] == '\n') '\n' else ' ')
+                            i++
+                        } else if (c == '"') {
+                            break
+                        }
+                    }
+                }
+                src[i] == '\'' -> {
+                    out.append(' ')
+                    i++
+                    while (i < src.length) {
+                        val c = src[i]
+                        out.append(if (c == '\n') '\n' else ' ')
+                        i++
+                        if (c == '\\' && i < src.length) {
+                            out.append(if (src[i] == '\n') '\n' else ' ')
+                            i++
+                        } else if (c == '\'') {
+                            break
+                        }
+                    }
+                }
+                else -> {
+                    out.append(src[i])
+                    i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    /**
+     * Count top-level expressions in an AnimatedVisibility content lambda.
+     * A call with a trailing lambda, an `if/else` chain and a chained call all
+     * count as one; a second sibling after a completed call counts as another.
+     */
+    private fun directTopLevelStatements(body: String): Int {
+        val n = body.length
+        var count = 0
+        var i = 0
+        var depthParen = 0
+        var depthBrace = 0
+        var started = false
+        var completed = false
+        fun nextNonWs(from: Int): Int {
+            var j = from
+            while (j < n && body[j].isWhitespace()) j++
+            return j
+        }
+        while (i < n) {
+            val c = body[i]
+            if (depthParen == 0 && depthBrace == 0 && c.isWhitespace()) {
+                i++
+                continue
+            }
+            if (completed && depthParen == 0 && depthBrace == 0) {
+                val isElse = c == 'e' && body.regionMatches(i, "else", 0, 4) &&
+                    (i + 4 >= n || !(body[i + 4].isLetterOrDigit() || body[i + 4] == '_'))
+                if (isElse) {
+                    completed = false
+                    i += 4
+                    continue
+                }
+                if (c == '.') {
+                    completed = false
+                    i++
+                    continue
+                }
+                count++
+                completed = false
+                started = true
+            }
+            if (!started) {
+                started = true
+                count = 1
+            }
+            when (c) {
+                '(' -> depthParen++
+                ')' -> {
+                    if (depthParen > 0) depthParen--
+                    if (depthParen == 0 && depthBrace == 0) {
+                        val j = nextNonWs(i + 1)
+                        if (j >= n || (body[j] != '{' && body[j] != '.')) completed = true
+                    }
+                }
+                '{' -> depthBrace++
+                '}' -> {
+                    if (depthBrace > 0) depthBrace--
+                    if (depthParen == 0 && depthBrace == 0) completed = true
+                }
+            }
+            i++
+        }
+        return count
+    }
+
+    /**
+     * The Import page's progress panel is for an IMPORT of the export the user
+     * chose — not for an export started from the same page's own sheet, and not
+     * for the sum of every export on the phone.
+     *
+     * Both defects rendered plausibly: an export's progress appeared under
+     * "Importing backups" with a Cancel that cancelled an import, and the speed
+     * was multiplied by the number of rows in the list.
+     */
+    @Test
+    fun `the import progress panel belongs to imports and uses the imported export size`() {
+        val screen = codeKeepLines(
+            File(mainSrc, "com/phoenix/droidvault/ui/screens/TransferImportScreen.kt").readText()
+        )
+        assertTrue(
+            "the progress panel must be gated to an IMPORT, not any running transfer",
+            screen.contains("transfer.running && transfer.op == TransferOp.IMPORT")
+        )
+        assertTrue(
+            "the panel must read the running import's own total bytes",
+            screen.contains("totalBytes = transfer.totalBytes")
+        )
+        assertFalse(
+            "the panel must not sum every export in the list as its total",
+            screen.contains("candidates.sumOf { it.totalBytes }")
+        )
+        val service = codeKeepLines(
+            File(mainSrc, "com/phoenix/droidvault/utils/TransferService.kt").readText()
+        )
+        for (token in listOf(
+            "val totalBytes: Long = 0L",
+            "EXTRA_TOTAL_BYTES",
+            "TransferBus.begin(operation, flag, totalBytes)",
+            ".putExtra(EXTRA_TOTAL_BYTES, totalBytes)"
+        )) {
+            assertTrue("TransferService no longer carries totalBytes through ($token)", service.contains(token))
+        }
+        val vm = codeKeepLines(
+            File(mainSrc, "com/phoenix/droidvault/MainViewModel.kt").readText()
+        )
+        assertTrue(
+            "importTransfer must pass the candidate's totalBytes to the service",
+            vm.contains("totalBytes = candidate.totalBytes")
+        )
+    }
+
+    /**
+     * Both import confirmations re-measure the vault's free space as they open.
+     *
+     * The gate is only as honest as the figure on the sheet; the startup read is
+     * stale by the time a large download or another app has filled the disk.
+     */
+    @Test
+    fun `import confirmations refresh free space when the sheet opens`() {
+        val screen = codeKeepLines(
+            File(mainSrc, "com/phoenix/droidvault/ui/screens/TransferImportScreen.kt").readText()
+        )
+        assertTrue(
+            "the listed-import sheet must refresh the overview as it opens",
+            screen.contains("LaunchedEffect(pendingImport)") &&
+                screen.contains("viewModel.refreshOverview()")
+        )
+        val sheet = codeKeepLines(
+            File(mainSrc, "com/phoenix/droidvault/ui/components/TransferConfirmSheet.kt").readText()
+        )
+        val picked = sheet.substringAfter("fun PickedImportSheet(")
+            .substringBefore("fun ExportConfirmSheet(")
+        assertTrue("could not locate PickedImportSheet — re-point this guard", picked.length > 100)
+        assertTrue(
+            "the picked-file sheet must refresh the overview when it opens",
+            picked.contains("LaunchedEffect(sourceOrNull)") &&
+                picked.contains("viewModel.refreshOverview()")
+        )
+    }
 }

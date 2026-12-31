@@ -182,14 +182,20 @@ fun DeviceDataCard(
                 exit = fadeOut(DvMotion.settle(DvMotion.quick)) +
                     shrinkVertically(DvMotion.settle(DvMotion.quick))
             ) {
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp))
-                rows.forEach { row ->
-                    DeviceArchiveRowView(
-                        row = row,
-                        onDelete = { pendingDelete = row.item }
-                    )
+                // AnimatedVisibility's layout places every direct child at the
+                // same origin — it assumes one child. Without this Column the
+                // divider, all seven rows and the spacer drew on top of each
+                // other as a single overlapping line.
+                Column {
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp))
+                    rows.forEach { row ->
+                        DeviceArchiveRowView(
+                            row = row,
+                            onDelete = { pendingDelete = row.item }
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
                 }
-                Spacer(Modifier.height(4.dp))
             }
         }
     }

@@ -81,7 +81,11 @@ class ScheduleTriggerActivity : Activity() {
             val configs = AutomationStore.listConfigs(this@ScheduleTriggerActivity)
             val invalid = configIds.filter { id -> configs.find { it.id == id }?.enabled != true }
             if (invalid.isNotEmpty()) {
-                toast("unknown or disabled config(s): ${invalid.joinToString(",")}")
+                toast(
+                    "unknown or disabled " +
+                        "${com.phoenix.droidvault.models.AppParts.count(invalid.size, "config")}: " +
+                        invalid.joinToString(",")
+                )
                 finish()
                 return@launch
             }
@@ -98,7 +102,10 @@ class ScheduleTriggerActivity : Activity() {
                         .edit()
                         .putLong(lastKey, System.currentTimeMillis())
                         .apply()
-                    toast("Scheduled ${configIds.size} config(s) in ${delaySec}s")
+                    toast(
+                        "Scheduled ${com.phoenix.droidvault.models.AppParts.count(configIds.size, "config")} " +
+                            "in ${delaySec}s"
+                    )
                 }.onFailure {
                     toast("Schedule failed: ${it.message}")
                 }

@@ -273,4 +273,54 @@ class TransferCandidateTest {
 
         assertEquals("34.9 GB", c.sizeLabel)
     }
+
+    @Test
+    fun `the missing piece line agrees with the total, including singular`() {
+        val (oneMissing, oneManifest) = splitSet(parts = 3, present = 2)
+        val c3 = TransferCandidates.discover(oneMissing, oneManifest).single()
+        assertEquals("1 of 3 pieces missing", c3.missingLabel)
+
+        val onePart = TransferCandidate(
+            dir = exportDir,
+            base = "DV-one.dvbackup.tar",
+            importPath = "$exportDir/DV-one.dvbackup.tar.part-aa",
+            sourceParts = emptyList(),
+            sizes = emptyList(),
+            manifest = VaultTransfer.PartsManifest(
+                base = "DV-one.dvbackup.tar",
+                parts = 1,
+                totalBytes = 100L,
+                partBytes = 100L
+            ),
+            modifiedMs = 1_000L
+        )
+        assertEquals(TransferState.INCOMPLETE, onePart.state)
+        assertEquals("1 of 1 piece missing", onePart.missingLabel)
+    }
+
+    @Test
+    fun `every non-complete state is marked in the Manage list and delete dialog`() {
+        val (completeFiles, completeManifests) = splitSet(parts = 3)
+        val complete = TransferCandidates.discover(completeFiles, completeManifests).single()
+        val (shortFiles, shortManifests) = splitSet(parts = 3, present = 2)
+        val short = TransferCandidates.discover(shortFiles, shortManifests).single()
+        val (wrongFiles, wrongManifests) = splitSet(parts = 3)
+        val damaged = TransferCandidates.discover(
+            wrongFiles.mapIndexed { i, f -> if (i == 1) f.copy(bytes = f.bytes - 1) else f },
+            wrongManifests
+        ).single()
+        val names = VaultTransfer.expectedPartNames("DV-unverified.dvbackup.tar", 2)!!
+        val unverified = TransferCandidates.discover(
+            names.map { TransferFile("$exportDir/$it", 10L, 1L) }
+        ).single()
+
+        assertEquals(null, complete.stateNote)
+        assertEquals("incomplete", short.stateNote)
+        assertEquals("damaged", damaged.stateNote)
+        assertEquals("not verified", unverified.stateNote)
+        assertTrue(complete.deleteWarning == null)
+        assertTrue(short.deleteWarning!!.contains("missing pieces"))
+        assertTrue(damaged.deleteWarning!!.contains("recorded sizes"))
+        assertTrue(unverified.deleteWarning!!.contains("no manifest"))
+    }
 }

@@ -156,11 +156,16 @@ fun ExportsCard(
                 exit = fadeOut(DvMotion.settle(DvMotion.quick)) +
                     shrinkVertically(DvMotion.settle(DvMotion.quick))
             ) {
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp))
-                candidates.forEach { c ->
-                    ExportRow(c, onDelete = { pendingDelete = c })
+                // AnimatedVisibility places multiple direct children at one
+                // origin, so the divider, rows and spacer need this Column or
+                // they overlap (same defect as the Device data card).
+                Column {
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp))
+                    candidates.forEach { c ->
+                        ExportRow(c, onDelete = { pendingDelete = c })
+                    }
+                    Spacer(Modifier.height(4.dp))
                 }
-                Spacer(Modifier.height(4.dp))
             }
         }
     }
@@ -197,9 +202,11 @@ private fun ExportRow(candidate: TransferCandidate, onDelete: () -> Unit) {
             )
             Text(
                 candidate.sizeLabel + " · " + candidate.partsLabel +
-                    (if (candidate.state == TransferState.INCOMPLETE) " · incomplete" else ""),
+                    candidate.stateNote?.let { " · $it" }.orEmpty(),
                 style = MaterialTheme.typography.bodySmall,
-                color = if (candidate.state == TransferState.INCOMPLETE) {
+                color = if (candidate.state == TransferState.INCOMPLETE ||
+                    candidate.state == TransferState.DAMAGED
+                ) {
                     MaterialTheme.colorScheme.error
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -255,11 +262,7 @@ fun DeleteExportDialog(
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    (if (candidate.state == TransferState.INCOMPLETE) {
-                        "This export is missing pieces, so it cannot be restored anyway. "
-                    } else {
-                        ""
-                    }) +
+                    (candidate.deleteWarning?.let { "$it " } ?: "") +
                         "It moves to Recently deleted, so you get the space back and can " +
                         "put it back for 7 days. Your backups in the vault are not " +
                         "touched — this only removes the copy made for transferring.",

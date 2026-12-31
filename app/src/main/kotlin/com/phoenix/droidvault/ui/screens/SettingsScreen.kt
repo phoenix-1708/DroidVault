@@ -120,6 +120,12 @@ private fun ConsentRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(2.dp))
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = { want -> if (want) onEnableRequest() else onDisable() })
@@ -284,7 +290,7 @@ fun SettingsTab(
                 }
             },
             title = { Text("Moving Backups") },
-            text = { Text("Moving your existing Droid Vault files between Internal Storage and MicroSD will take time. Please don't close the app or don't go back during this process.") },
+            text = { Text("Moving your existing Droid Vault files between Internal Storage and MicroSD will take time. Please don't close the app or navigate away while this runs.") },
             shape = DvShapes.card,
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         )

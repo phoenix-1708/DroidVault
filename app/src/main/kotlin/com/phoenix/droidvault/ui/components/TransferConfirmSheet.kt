@@ -25,6 +25,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -111,6 +112,10 @@ fun PickedImportSheet(viewModel: MainViewModel) {
     val overview by viewModel.overview.collectAsState()
     val context = LocalContext.current
     val sourceOrNull = source ?: return
+    // The vault's free space is the figure the gate quotes, and the startup
+    // read is stale by the time a file is picked. Measure it as the sheet opens
+    // so it cannot approve an import the disk has since outgrown.
+    LaunchedEffect(sourceOrNull) { viewModel.refreshOverview() }
     ImportConfirmSheet(
         source = sourceOrNull,
         vaultPath = viewModel.savedPath.value,

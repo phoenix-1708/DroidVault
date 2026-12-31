@@ -12,6 +12,7 @@ import com.phoenix.droidvault.ui.screens.EMPTY_BODY_UNKNOWN
 import com.phoenix.droidvault.ui.screens.EMPTY_TITLE
 import com.phoenix.droidvault.ui.screens.IMPORT_HELP
 import com.phoenix.droidvault.ui.screens.emptyBody
+import com.phoenix.droidvault.ui.screens.importSummaryLine
 import com.phoenix.droidvault.utils.Formatters
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -143,6 +144,9 @@ class UserFacingStringTest {
                 "TransferCandidate(${c.state}).partsLabel",
                 c.partsLabel,
                 c.sizeLabel,
+                c.missingLabel,
+                c.stateNote ?: "",
+                c.deleteWarning ?: "",
                 c.problem ?: "",
                 Formatters.exportStamp(c.modifiedMs),
                 c.missing.joinToString(", ")
@@ -226,6 +230,15 @@ class UserFacingStringTest {
         )
         readable("IMPORT_HELP", IMPORT_HELP)
         readable("EMPTY_TITLE", EMPTY_TITLE)
+
+        val summary = importSummaryLine(34_852_793_344L, 1, 3)!!
+        readable("importSummaryLine", summary)
+        assertTrue(
+            "the Import summary must say restorable, not restoreable",
+            summary.contains("restorable") && !summary.contains("restoreable")
+        )
+        assertTrue("the summary names how many are ready", summary.contains("1 of 3 ready"))
+        assertEquals(null, importSummaryLine(0L, 0, 0))
         // The reassuring sentence must actually carry the count. "Your backups
         // are in the vault" is true and gives the reader no way to tell whether
         // it means two archives or two hundred.

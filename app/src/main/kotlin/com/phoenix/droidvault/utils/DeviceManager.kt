@@ -855,7 +855,9 @@ object DeviceManager {
             )
             // Partial is still a failure of this item: the store does not hold
             // every message the archive asked for, and both tabs must say so.
-            return if (failed > 0) "$failed message(s) could not be written" else null
+            return if (failed > 0) {
+                "${com.phoenix.droidvault.models.AppParts.count(failed, "message")} could not be written"
+            } else null
         } catch (e: Exception) {
             Log.e("DeviceManager", "Failed to restore SMS", e)
             DroidVaultLogger.w("DeviceData", "SMS restore failed: ${e.javaClass.simpleName}")
@@ -1067,7 +1069,9 @@ object DeviceManager {
             writer.endArray()
         }
         return when {
-            failedObjects > 0 -> "$failedObjects picture message(s) could not be read for backup"
+            failedObjects > 0 ->
+                "${com.phoenix.droidvault.models.AppParts.count(failedObjects, "picture message")} " +
+                    "could not be read for backup"
             rcsFailed -> "RCS messages could not be read for backup"
             else -> null
         }
@@ -1703,10 +1707,12 @@ object DeviceManager {
         )
         if (failed > 0) {
             val detail = buildList {
-                if (failedHeaders > 0) add("$failedHeaders header(s)")
-                if (failedParts > 0) add("$failedParts part(s)")
-                if (failedAttachments > 0) add("$failedAttachments attachment(s)")
-                if (failedAddresses > 0) add("$failedAddresses address(es)")
+                if (failedHeaders > 0) add(com.phoenix.droidvault.models.AppParts.count(failedHeaders, "header"))
+                if (failedParts > 0) add(com.phoenix.droidvault.models.AppParts.count(failedParts, "part"))
+                if (failedAttachments > 0) add(com.phoenix.droidvault.models.AppParts.count(failedAttachments, "attachment"))
+                if (failedAddresses > 0) {
+                    add(com.phoenix.droidvault.models.AppParts.count(failedAddresses, "address", "addresses"))
+                }
             }.joinToString(", ")
             val reason = "MMS restore incomplete: $detail could not be written"
             DroidVaultLogger.w("DeviceData", reason)

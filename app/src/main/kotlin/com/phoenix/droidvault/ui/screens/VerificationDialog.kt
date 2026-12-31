@@ -203,7 +203,7 @@ fun VerificationDialog(
                         }
                         if (report.apps.isNotEmpty() || report.deviceItems.isNotEmpty()) {
                             Text(
-                                "Tap for detail",
+                                "Details",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

@@ -1501,8 +1501,9 @@ object MigratorManager {
                     // contradicted TrashUi, which correctly says the space is only
                     // reclaimed when the trash is emptied.
                     if (notMoved == selectedApps.size) {
-                        "$notMoved backup(s) moved to Recently deleted, $formattedSize held. " +
-                            "Nothing is erased and no space is freed until you empty the trash."
+                        "${AppParts.count(notMoved, "backup")} moved to Recently deleted, " +
+                            "$formattedSize held. Nothing is erased and no space is freed " +
+                            "until you empty the trash."
                     } else {
                         "$notMoved of ${selectedApps.size} moved to Recently deleted, $formattedSize held. " +
                             "No space is freed until you empty the trash."

@@ -972,7 +972,8 @@ object VaultTransferManager {
                     ).exec().out.joinToString("").trim().toLongOrNull() ?: 0L
                     return Result.Exported(
                         dest, appsM.toInt(), sizeKb, partCount = 1,
-                        warning = "Splitting stopped early — missing ${missing.size} part(s). " +
+                        warning = "Splitting stopped early — missing " +
+                            "${com.phoenix.droidvault.models.AppParts.count(missing.size, "part")}. " +
                             "The single file was kept in Downloads."
                     )
                 }

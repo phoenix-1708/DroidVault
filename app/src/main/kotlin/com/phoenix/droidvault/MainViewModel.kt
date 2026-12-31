@@ -1704,7 +1704,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }).exec()
 
             val endTime = System.currentTimeMillis()
-            val totalSeconds = (endTime - startTime) / 1000
+            // The dialog uses a non-zero total as the "finished" sentinel, so a
+            // sub-second run must not report 0 and drop back to the selection
+            // state after the work already happened.
+            val totalSeconds = com.phoenix.droidvault.models.BatchInstallUi.durationSeconds(
+                endTime - startTime
+            )
 
             withContext(Dispatchers.Main) {
                 val finalApps =
@@ -1730,8 +1735,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         "Could not run the installer (exit ${installResult.code}). " +
                             "Grant root access to Droid Vault and try again."
                     errorCount > 0 ->
-                        "Installed $successCount, Failed $errorCount apps in ${totalSeconds}s."
-                    else -> "Installed $successCount apps in ${totalSeconds}s."
+                        "${AppParts.count(successCount, "app")} installed, " +
+                            "${AppParts.count(errorCount, "app")} failed in ${totalSeconds}s."
+                    else -> "${AppParts.count(successCount, "app")} installed in ${totalSeconds}s."
                 }
                 if (engineFailed) {
                     _uiState.update { state ->
@@ -3459,18 +3465,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val manifest = dir
                     ?.listFiles { f -> f.name == "$prefix.parts.json" }
                     ?.firstOrNull()
-                val expected = manifest?.let {
-                    runCatching {
-                        org.json.JSONObject(it.readText()).optInt("parts", 0)
-                    }.getOrNull()?.takeIf { n -> n > 0 }
+                val manifestJson = manifest?.let {
+                    runCatching { org.json.JSONObject(it.readText()) }.getOrNull()
                 }
-                val here = dir?.listFiles { f ->
+                val expected = manifestJson?.optInt("parts", 0)?.takeIf { n -> n > 0 }
+                val presentPieces = dir?.listFiles { f ->
                     VaultTransfer.isPartName(f.name) && VaultTransfer.splitPrefix(f.name) == prefix
-                }?.size ?: 1
+                }.orEmpty()
+                val here = presentPieces.size.coerceAtLeast(1)
+                // The export's bytes, NOT the manifest file's length: the old
+                // `it.length()` here measured the few hundred bytes of JSON and
+                // showed that as the size of a 34 GB export on the sheet and in
+                // the rate estimate.
+                val totalBytes = manifestJson?.optLong("totalBytes", 0L)
+                    ?.takeIf { it > 0L }
+                    ?: presentPieces.sumOf { it.length() }
                 return PickedTransfer(
                     source = ImportSource(
                         from = dir?.absolutePath ?: local,
-                        totalBytes = manifest?.let { runCatching { it.length() }.getOrNull() } ?: 0L,
+                        totalBytes = totalBytes,
                         isSplit = true,
                         piecesHere = here,
                         piecesExpected = expected ?: here,
@@ -3617,7 +3630,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         progress = -1
                     )
                 }
-                importVaultFrom(context, local, picked.replace, alreadyStaged = true)
+                importVaultFrom(
+                    context, local, picked.replace, alreadyStaged = true,
+                    totalBytes = picked.source?.totalBytes ?: 0L
+                )
                 return@launch
             }
             val dest = runCatching {
@@ -3686,7 +3702,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             importVaultFrom(
                 context, dest.absolutePath, picked.replace,
-                alreadyStaged = true, stagedCopy = dest
+                alreadyStaged = true, stagedCopy = dest,
+                totalBytes = picked.source?.totalBytes ?: 0L
             )
         }
     }
@@ -3740,7 +3757,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (missing.isNotEmpty()) {
                 fail(
-                    "This transfer is missing ${missing.size} part(s) " +
+                    "This transfer is missing ${AppParts.count(missing.size, "part")} " +
                         "(${missing.take(2).joinToString(", ")}${if (missing.size > 2) "…" else ""}). " +
                         "Copy every .part file back first."
                 )
@@ -3762,7 +3779,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             importVaultFrom(
                 context, prefix, replace,
                 alreadyStaged = true,
-                sourceParts = names.map { "$dir/$it" }
+                sourceParts = names.map { "$dir/$it" },
+                totalBytes = manifest.totalBytes
             )
         }
     }
@@ -3773,7 +3791,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         replace: Boolean = false,
         alreadyStaged: Boolean = false,
         stagedCopy: java.io.File? = null,
-        sourceParts: List<String> = emptyList()
+        sourceParts: List<String> = emptyList(),
+        totalBytes: Long = 0L
     ) {
         if (!alreadyStaged) {
             if (_uiState.value.isRunning) {
@@ -3815,7 +3834,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             sourceParts,
             if (replace) VaultTransfer.Merge.REPLACE else VaultTransfer.Merge.KEEP_DESTINATION,
             currentConfigCounts(),
-            stagedCopy?.absolutePath
+            stagedCopy?.absolutePath,
+            totalBytes = totalBytes
         )
     }
 
@@ -4401,7 +4421,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         importVaultFrom(
             context,
             candidate.importPath,
-            sourceParts = candidate.sourceParts
+            sourceParts = candidate.sourceParts,
+            totalBytes = candidate.totalBytes
         )
     }
 

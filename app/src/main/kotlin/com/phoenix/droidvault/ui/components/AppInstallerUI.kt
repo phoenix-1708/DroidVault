@@ -124,7 +124,7 @@ fun AppInstallerBody(app: AppInstallInfo) {
     Column(modifier = Modifier.fillMaxWidth()) {
         if (app.isAnalysisComplete) {
             Text(
-                "Install apps with blazing fast speed as play store",
+                "Install APKs with blazing-fast speed, just like the Play Store",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
@@ -229,7 +229,16 @@ fun BatchInstallerDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isRunning && !isAnalyzing) onCancel() },
-        title = { BatchInstallerHeader(isRunning, isAnalyzing, totalTime) },
+        title = {
+            BatchInstallerHeader(
+                isRunning,
+                isAnalyzing,
+                totalTime,
+                hasErrors = com.phoenix.droidvault.models.BatchInstallUi.hasErrors(
+                    apps, isRunning, isAnalyzing, totalTime
+                )
+            )
+        },
         confirmButton = {
             if (!isRunning && !isAnalyzing && totalTime == 0L) {
                 DvButton(onClick = onInstall, enabled = selectedCount > 0) {
@@ -257,7 +266,12 @@ fun BatchInstallerDialog(
 }
 
 @Composable
-fun BatchInstallerHeader(isRunning: Boolean, isAnalyzing: Boolean, totalTime: Long) {
+fun BatchInstallerHeader(
+    isRunning: Boolean,
+    isAnalyzing: Boolean,
+    totalTime: Long,
+    hasErrors: Boolean = false
+) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(
             if (isRunning) Icons.Default.Update else Icons.Default.Download,
@@ -266,7 +280,9 @@ fun BatchInstallerHeader(isRunning: Boolean, isAnalyzing: Boolean, totalTime: Lo
         )
         Spacer(Modifier.width(12.dp))
         Text(
-            if (isRunning) "Installing..." else if (isAnalyzing) "Analyzing Apps..." else if (totalTime > 0) "Installation Complete" else "Batch Installer",
+            com.phoenix.droidvault.models.BatchInstallUi.headerTitle(
+                isRunning, isAnalyzing, totalTime, hasErrors
+            ),
             style = MaterialTheme.typography.titleLarge
         )
     }
@@ -454,7 +470,7 @@ fun BatchInstallerBody(
             }
         } else {
             Text(
-                "Install apps with blazing fast speed as play store",
+                "Install APKs with blazing-fast speed, just like the Play Store",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier

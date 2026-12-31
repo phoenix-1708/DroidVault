@@ -120,6 +120,50 @@ data class TransferCandidate(
         get() = if (isSplit) AppParts.count(sourceParts.size, "part") else "Single file"
 
     /**
+     * "1 of 1 piece missing" / "3 of 5 pieces missing" — the state line's own
+     * sentence. The noun agrees with the recorded total, not with the count
+     * missing: "1 of 3 pieces missing", never "1 of 3 piece missing".
+     */
+    val missingLabel: String
+        get() = "${missing.size} of " +
+            AppParts.count(manifest?.parts ?: 0, "piece") + " missing"
+
+    /**
+     * The short state marker shown beside an export's size in Manage Backups.
+     *
+     * Null when the export is complete: a healthy row needs no marker. The
+     * other three all get one, because an unlabelled row with a problem reads
+     * as fine — DAMAGED and UNVERIFIED were previously silent outside the
+     * Import page.
+     */
+    val stateNote: String?
+        get() = when (state) {
+            TransferState.COMPLETE -> null
+            TransferState.INCOMPLETE -> "incomplete"
+            TransferState.DAMAGED -> "damaged"
+            TransferState.UNVERIFIED -> "not verified"
+        }
+
+    /**
+     * What the delete confirmation should say first when this export has a
+     * problem, or null when it is complete.
+     *
+     * A damaged export is no more restorable than a short one, and an
+     * unverified export is not proven whole; the dialog used to warn only about
+     * INCOMPLETE.
+     */
+    val deleteWarning: String?
+        get() = when (state) {
+            TransferState.COMPLETE -> null
+            TransferState.INCOMPLETE ->
+                "This export is missing pieces, so it cannot be restored anyway."
+            TransferState.DAMAGED ->
+                "This export does not match its recorded sizes, so it cannot be restored anyway."
+            TransferState.UNVERIFIED ->
+                "This export has no manifest, so its pieces cannot be verified."
+        }
+
+    /**
      * Every file this export is made of, and the one path to hand the trash.
      *
      * A split export is a FOLDER of pieces plus its manifest, and the folder is

@@ -110,7 +110,13 @@ class ExternalInstallerActivity : ComponentActivity() {
                                 BatchInstallerHeader(
                                     appState.isRunning,
                                     appState.isAnalyzingApps,
-                                    appState.totalInstallTimeSeconds
+                                    appState.totalInstallTimeSeconds,
+                                    hasErrors = com.phoenix.droidvault.models.BatchInstallUi.hasErrors(
+                                        apps,
+                                        appState.isRunning,
+                                        appState.isAnalyzingApps,
+                                        appState.totalInstallTimeSeconds
+                                    )
                                 )
                                 Spacer(Modifier.height(16.dp))
                                 BatchInstallerBody(

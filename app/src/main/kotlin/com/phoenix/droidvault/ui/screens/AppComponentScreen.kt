@@ -304,7 +304,7 @@ private fun blockedReason(
         else -> false
     }
     if (consentMissing) {
-        return if (isRestore) "Turn on in Settings → Restore options"
+        return if (isRestore) "Turn on in Settings → Safety Consents"
         else "Restore consent is off"
     }
     // An empty selectable set with everything "unavailable" would be an
@@ -382,7 +382,7 @@ private fun NothingRestorableCard(
             Text(
                 if (consentBlocked) {
                     "This backup only holds permissions and Android ID, and both are " +
-                        "switched off in Settings → Restore options."
+                        "switched off in Settings → Safety Consents."
                 } else {
                     "This backup contains no part that can be restored."
                 },

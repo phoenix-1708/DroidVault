@@ -65,6 +65,7 @@ import com.phoenix.droidvault.ui.components.InfoBlock
 import com.phoenix.droidvault.ui.theme.DvRole
 import com.phoenix.droidvault.ui.theme.dvAccent
 import com.phoenix.droidvault.utils.Formatters
+import com.phoenix.droidvault.utils.TransferOp
 import com.phoenix.droidvault.utils.TransferStatus
 
 /**
@@ -144,6 +145,13 @@ fun TransferImportScreen(
             }
         )
     }
+    // Re-measured whenever the sheet opens, not only when the row was tapped:
+    // free space goes stale between launches, and the picked-file sheet has no
+    // row tap to hang a one-shot probe on. The sheet observes the flow, so the
+    // refreshed number arrives as soon as the IO read lands.
+    LaunchedEffect(pendingImport) {
+        if (pendingImport != null) viewModel.refreshOverview()
+    }
     pendingImport?.let { candidate ->
         ImportConfirmSheet(
             source = TransferPlan.sourceOf(candidate),
@@ -170,16 +178,23 @@ fun TransferImportScreen(
     // run that copies 2 GB and then spends forty seconds placing it would show a
     // clock that stopped with the bar. A one-second ticker is what keeps
     // "11 min elapsed" counting while the work is genuinely still going.
+    //
+    // Only while an IMPORT runs. This page also owns the Export entry point, and
+    // an export's progress used to render here under the heading "Importing"
+    // with a Cancel button that toasted "Stopping the import…".
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    val importRunning = transfer.running && transfer.op == TransferOp.IMPORT
 
     // Arriving IS the request to look. Refresh is pull-to-refresh, not a
     // LaunchedEffect keyed on nothing: a listing that re-reads itself would move
     // rows out from under a finger that is on its way to one.
     LaunchedEffect(Unit) { viewModel.refreshTransfers() }
-    LaunchedEffect(transfer.running) {
-        while (transfer.running) {
-            nowMs = System.currentTimeMillis()
-            delay(1_000L)
+    LaunchedEffect(importRunning) {
+        if (importRunning) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(1_000L)
+            }
         }
     }
 
@@ -197,13 +212,16 @@ fun TransferImportScreen(
         // and with it the only progress panel in the app. The result was an
         // import that ran with nowhere to report itself: the page looked
         // untouched from the tap to the end, on the work that takes longest.
-        if (transfer.running) {
+        if (importRunning) {
             Spacer(Modifier.height(12.dp))
             ImportProgressPanel(
                 transfer = transfer,
                 elapsedMs = if (startedMs > 0L) nowMs - startedMs else 0L,
                 samples = samples,
-                totalBytes = candidates.sumOf { it.totalBytes },
+                // The export actually being imported, not the sum of every
+                // export on the phone — the latter multiplied the displayed
+                // transfer rate by the number of rows in the list.
+                totalBytes = transfer.totalBytes,
                 onCancel = { viewModel.cancelImport(context) }
             )
         }
@@ -232,12 +250,6 @@ fun TransferImportScreen(
                         candidate = c,
                         onImport = {
                             if (c.canImport) {
-                                // Re-measured as the sheet opens. Free space is
-                                // the one figure on it that goes stale between
-                                // launches, and a gate quoting a number from
-                                // startup quotes the wrong number by the time
-                                // you need it.
-                                viewModel.refreshOverview()
                                 pendingImport = c
                             } else context.safeToast(
                                 c.problem ?: "This export is not complete.",
@@ -259,7 +271,7 @@ fun TransferImportScreen(
 /**
  * The page's header, and the one place it explains itself.
  *
- * This used to be two bare `Text` lines: "1 export / 32.46 GB restoreable".
+ * This used to be two bare `Text` lines: "1 export / 32.46 GB restorable".
  * Both are answers to questions nobody asked, and none of the things a user
  * actually needs were on the page at all — what an export IS, where Droid Vault
  * looks for one, why a 34 GB backup is seventeen rows of "17 parts", and what
@@ -282,17 +294,25 @@ private fun ImportSummary(candidates: List<TransferCandidate>, scanning: Boolean
             candidates.size == 1 -> "1 export"
             else -> "${Formatters.formatCount(candidates.size)} exports"
         },
-        summary = if (usable > 0) {
-            "${Formatters.formatBytes(usable)} restoreable" +
-                if (ready < candidates.size) " · $ready of ${candidates.size} ready" else ""
-        } else {
-            null
-        },
+        summary = importSummaryLine(usable, ready, candidates.size),
         titleStyle = MaterialTheme.typography.headlineSmall.copy(
             fontWeight = FontWeight.Medium
         ),
         info = IMPORT_HELP
     )
+}
+
+/**
+ * The one-line summary under the Import page's title.
+ *
+ * A value rather than an inline template so its wording can be asserted: the
+ * page shipped saying "restoreable", and a string written inline in a Composable
+ * has no test that ever reads it.
+ */
+internal fun importSummaryLine(usableBytes: Long, ready: Int, total: Int): String? {
+    if (usableBytes <= 0L) return null
+    return Formatters.formatBytes(usableBytes) + " restorable" +
+        if (ready < total) " · $ready of $total ready" else ""
 }
 
 /**
@@ -483,9 +503,7 @@ private fun TransferStateLine(candidate: TransferCandidate) {
         // set is whole — but it is still importable, and the import checks
         // before it writes anything.
         TransferState.UNVERIFIED -> "Can't confirm it's complete" to DvRole.Warning
-        TransferState.INCOMPLETE ->
-            "${candidate.missing.size} of ${candidate.manifest?.parts ?: 0} pieces missing" to
-                DvRole.Error
+        TransferState.INCOMPLETE -> candidate.missingLabel to DvRole.Error
         TransferState.DAMAGED -> "Damaged" to DvRole.Error
     }
     val tint = dvAccent(role)
@@ -680,7 +698,7 @@ private fun ImportProgressPanel(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    transfer.phaseLabel,
+                    transfer.phaseLabel.ifBlank { "Importing backups" },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
