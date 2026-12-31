@@ -49,8 +49,9 @@ libsu root engine, components as Int IDs 1..5).
 - Backup runs refuse to start below 100 MB free at the destination
   (pre-run `df` gate → FAILED + STORAGE_FULL semantics; a `df` failure never
   blocks the run — backend ENOSPC stays the backstop). Retention note: the
-  engine overwrites each app's folder in place (`Apps/<Type>/<label>`), so
-  scheduled runs do NOT accumulate per-run copies — no keep-N needed; the
+  engine overwrites each app's folder in place (`Apps/<Type>/<folder>`, the
+  resolved portable/disambiguated `AppInfo.vaultFolder`, not raw label text),
+  so scheduled runs do NOT accumulate per-run copies — no keep-N needed; the
   growth vector is per-app size changes, bounded by app data size.
 
 ## Device-data restore idempotency contract (field-fixed 2026-09-16)
@@ -78,7 +79,7 @@ User-picked folders ride the same device-data pipeline as Messages/Wi-Fi:
   `backup_folders`) shared by Settings → Backup Folders, the Migrate tab,
   and Automation config editors. Per-config selection lives in
   `BackupConfig.folderPaths` and round-trips through export/import.
-- **Archive**: `Device/Folders.shift` — zapdos-compressed tar of
+- **Archive**: `Device/Folders.vault` — zapdos-compressed tar of
   `folders_manifest.json` + staged copies (`F0`, `F1`, … = folder contents,
   unique names so duplicate basenames cannot collide).
 - **Manifest wins on restore**: each entry is copied back to its recorded
@@ -93,7 +94,7 @@ User-picked folders ride the same device-data pipeline as Messages/Wi-Fi:
   (caught by the on-device E2E). Hardlink staging (`cp -al`) is O(1); real
   copy is the FUSE fallback.
 - **Honesty**: FOLDERS backup with zero paths = SKIPPED with a reason;
-  missing `Folders.shift` on restore = SKIPPED like every other item.
+  missing `Folders.vault` on restore = SKIPPED like every other item.
 
 ## SMS default-app handoff contract (verified on device 2026-09-16)
 Releasing the default-SMS role revokes the role-granted SMS permissions and
@@ -154,7 +155,7 @@ revoked`). Every ordering and durability decision below flows from that fact:
    run over several configurations in the given order; every listed id must exist
    and be enabled (the trigger fails loudly rather than running a partial set).
    Proven on-device 2026-09-09: trigger → `dumpsys jobscheduler` shows
-   `ConfigRunWorker` → headless run → `App.shift` written → history recorded.
+   `ConfigRunWorker` → headless run → `App.vault` written → history recorded.
 8. ✅ History/logs/notifications (viewer, per-run summaries, channels).
 9. ✅ Import/export (v2 schema, schedules included, secrets never exported).
    Import resolves by NAME (UUIDs differ across installs); partial imports report
@@ -227,3 +228,12 @@ revoked`). Every ordering and durability decision below flows from that fact:
     scheduled restore that goes wrong leaves the pre-restore state on disk.
     Companion honesty fix: `AutomationRunner` records CANCELLED/FAILED when
     the engine never started instead of marking the plan as success.
+20. ✅ Vault-folder portability and speed pass (2026-12-31): backup folders
+    use portable, collision-free names (`VaultFolders`, `safeLabel`) and
+    startup migration renames old names safely while repairing the index and
+    carrying read-back markers; the engine target protocol separates display
+    label (optional 11th field) from folder; pipeline polling, cancel watches,
+    SSAID decoding, restore UID reads and system `SysPath` derivation avoid
+    needless spawns and duplicate work. Device verification: 7-app test
+    restore `ok=7 fail=0 skip=0` in 4 s, `--verify-apps OK:7 CORRUPT:0` in
+    808 ms, 146 Rust + 1,002 Kotlin tests green.

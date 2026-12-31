@@ -12,7 +12,7 @@
   </p>
 
   <p>
-    <a href="#-whats-new-in-400">What's new</a> ·
+    <a href="#-whats-new-in-401">What's new</a> ·
     <a href="#-screenshots">Screenshots</a> ·
     <a href="#-features">Features</a> ·
     <a href="#-architecture">Architecture</a> ·
@@ -44,19 +44,33 @@ There is **no cloud account, no telemetry, and no `INTERNET` permission at all.*
 
 ---
 
-## 🆕 What's new in 4.0.0
+## 🆕 What's new in 4.0.1
 
 The full list is in the
-[release notes](https://github.com/phoenix-1708/DroidVault/releases/tag/v4.0.0).
-The short version:
+[release notes](https://github.com/phoenix-1708/DroidVault/releases/tag/v4.0.1).
+The short version — 4.0.1 plus the portability and speed work on `master`
+since then:
 
+- **Your backup folder can be copied off the phone and put back.** Folders
+  named after apps with characters Windows and Android storage refuse — like
+  `Tachiyomi: Mangakakalot` — are renamed safely on first launch (and after a
+  vault import), without overwriting another app's folder, and the vault's
+  verified markers move with them. New folders are portable, unique even when
+  two apps share a label, and
+  reused when an app's label changes.
+- **Restoring messages is much faster.** It used to start a system command per
+  message (104 seconds for 96 rows); the provider now writes a batch in-process,
+  in about a quarter of a second for the same item. Backup and restore also
+  spend less time polling process checks and repeating metadata lookups.
+- **A slow run can be explained from its own log.** Every backup and restore
+  records how long each app and each part took, so a slow run is diagnosed from
+  what it recorded instead of guesswork.
 - **A restore can no longer destroy your only copy.** With the opt-in
   *pre-restore backup* (Settings), a live backup of each app is taken right
   before its restore — a failed restore leaves the previous state recoverable.
 - **The interface moves.** Press springs on every button, haptic ticks on key
   actions, crossfades when the theme or accent changes, animated empty states
   and progress values — with reduced motion respected.
-
 - **The app is no longer blue.** A muted plum accent, warm greys instead of
   blue-tinted surfaces, and every filled action is a soft plate rather than a
   bright slab. The button that deletes wears the error colour, so the only
@@ -97,7 +111,7 @@ The short version:
 
 | | | |
 |:--|:--|:--|
-| [What's new](#-whats-new-in-400) | [Tech stack](#-tech-stack) | [The vault](#-the-vault) |
+| [What's new](#-whats-new-in-401) | [Tech stack](#-tech-stack) | [The vault](#-the-vault) |
 | [Overview](#-overview) | [Architecture](#-architecture) | [Safety](#-safety) |
 | [Screenshots](#-screenshots) | [Installation](#-installation) | [Contributing](#-contributing) |
 | [Status](#-status) | [Building from source](#-building-from-source) | [Credits](#-credits) · [Disclaimer](#-disclaimer) |
@@ -221,8 +235,8 @@ Scheduled runs that execute **headlessly**, with the app closed.
 | **Compression** | `zapdos` — a zstd fork; see [Credits](#-credits) |
 | **Native targets** | Engine cross-compiled for `arm64-v8a`, `armeabi-v7a`, `x86_64`; release APKs are split and ship `arm64-v8a` and `armeabi-v7a` |
 
-Roughly **50k lines of Kotlin**, **10k of Rust**, and **1,083 tests**
-(947 Kotlin + 136 Rust) run on every release.
+Roughly **54k lines of Kotlin**, **11k lines of Rust**, and **1,148 tests**
+(1,002 Kotlin + 146 Rust) run on every release.
 
 ---
 
@@ -311,8 +325,8 @@ native engine only — **Rust** and the **Android NDK**.
 ```sh
 git clone https://github.com/phoenix-1708/DroidVault.git
 cd DroidVault
-sh gradlew testDebugUnitTest      # the Kotlin suite — no NDK needed
-cd engine && cargo test && cd ..  # the engine's own suite
+sh gradlew testDebugUnitTest -Pdroidvault.skipRustEngine=true  # Kotlin suite — no NDK needed
+cd engine && cargo test && cd ..                            # engine suite
 ```
 
 </details>
@@ -349,13 +363,14 @@ export ANDROID_NDK_HOME=/path/to/android-ndk
 **3 · Build and test.**
 
 ```sh
-sh gradlew testDebugUnitTest      # Kotlin unit tests
+sh gradlew testDebugUnitTest -Pdroidvault.skipRustEngine=true  # Kotlin unit tests
 sh gradlew assembleDebug          # debug APK
 sh gradlew assembleRelease        # release APKs, one per ABI (R8 + shrinking)
 
 cd engine
 cargo test
 cargo fmt --check
+cargo clippy --all-targets -- -D warnings
 cd ..
 ```
 
@@ -418,8 +433,8 @@ One folder holds everything. **This is what you preserve across a ROM flash.**
 
 ```text
 /storage/emulated/0/DroidVault/
-├── Apps/User/<label>/        per-app archives (.vault files)
-├── Apps/System/<label>/
+├── Apps/User/<folder>/       per-app archives (.vault files)
+├── Apps/System/<folder>/
 ├── Device/
 │   ├── Messages.vault         SMS & MMS
 │   ├── CallLogs.vault         call history
@@ -437,6 +452,17 @@ One folder holds everything. **This is what you preserve across a ROM flash.**
 Every `.vault` file is a **zstd stream**. The engine records each component's
 size in `Meta.txt` and skips a part whose recorded size still matches the live
 one — so a repeat backup writes only what actually changed.
+
+`<folder>` is the app's portable backup-folder name. It contains no `/`,
+`: * ? < > | " \` or control characters, no trailing dot or space, no reserved
+Windows device name, and fits in 255 UTF-8 bytes. Two apps that share a label
+(or whose labels sanitise to the same name) get deterministic package-suffixed
+folders such as `Game (com.example.game)`; the restore list still shows the
+app's real name. Existing non-portable folders are renamed on startup (and
+after a vault import) without overwriting an occupied destination, existing
+folders owned by an app are reused when its label changes, and the vault
+index's verified markers follow the renamed paths. A legacy colon-named folder
+remains restorable until the rename completes.
 
 ---
 
@@ -463,8 +489,8 @@ is tested on a single device.
 Before opening a pull request:
 
 ```sh
-sh gradlew testDebugUnitTest
-cd engine && cargo fmt --check && cargo test && cd ..
+sh gradlew testDebugUnitTest -Pdroidvault.skipRustEngine=true
+cd engine && cargo fmt --check && cargo test && cargo clippy --all-targets -- -D warnings && cd ..
 ```
 
 A few conventions the codebase holds to:

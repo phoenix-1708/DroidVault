@@ -8,18 +8,23 @@ unit suites locally.
 
 ```sh
 # Rust engine — no Android toolchain needed
-cd engine && cargo test && cargo fmt --check && cd ..
+cd engine && cargo test --offline && cargo fmt --check && \
+    cargo clippy --offline --all-targets -- -D warnings && cd ..
 
-# Kotlin unit tests — needs JDK 21+ to run Gradle; no NDK required because the
-# Rust engine tasks are excluded (the tests are pure logic, planners, parsers,
+# Kotlin unit tests — needs JDK 21+ to run Gradle; no NDK required because
+# -Pdroidvault.skipRustEngine=true skips the cross-compilation and uses the
+# already-present engine libraries (the tests are pure logic, planners, parsers,
 # theme and the ConventionGuardTest guards).
 sh gradlew testDebugUnitTest --no-configuration-cache \
-    -x buildRustEngineX64 -x buildRustEngineArm32 -x buildRustEngineArm64
+    -Pdroidvault.skipRustEngine=true
 ```
 
 `--no-configuration-cache` is deliberate: the project disables the Gradle
 configuration cache (`gradle.properties`) and the Rust `Exec` tasks are not
-configuration-cache compatible.
+configuration-cache compatible. CI excludes the three `buildRustEngine*`
+tasks instead; `-Pdroidvault.skipRustEngine=true` is the local shortcut for the
+same no-NDK check. `--rerun-tasks` forces incremental Kotlin tasks to actually
+execute when verifying a green suite.
 
 The first run needs network access once to resolve `libsu` (JitPack); after that
 `--offline` works from the local Gradle cache.

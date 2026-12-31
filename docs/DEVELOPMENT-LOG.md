@@ -6,9 +6,11 @@
 > [`STABILITY.md`](STABILITY.md); for the automation subsystem,
 > [`AUTOMATION.md`](AUTOMATION.md).
 
-**Snapshot:** `master` @ `57d022a` (pushed to
-`github.com/phoenix-1708/DroidVault`), `versionName 4.0.1`,
-`versionCode 600001`, Rust engine crate versioned `1.0.0`.
+**Snapshot:** code baseline `8005717` on `master`, pushed to
+`github.com/phoenix-1708/DroidVault`, with the documentation update you are
+reading committed on top of it; `versionName 4.0.1`, `versionCode 600001`,
+Rust engine crate versioned `1.0.0`. Published releases: 4.0.0 (600000) and
+4.0.1 (600001).
 
 ---
 
@@ -16,11 +18,14 @@
 
 | Check | Result |
 |---|---|
-| `cd engine && cargo test --offline` | **136 passed, 0 failed** |
-| Kotlin unit tests (`app/src/test`) | **947 `@Test` annotations** present; *not runnable in the offline sandbox* (junit 4.13.2 missing from the Gradle cache — pre-existing environment limitation, not a code problem) |
-| `sh gradlew compileDebugKotlin` / `assembleDebug` | **BUILD SUCCESSFUL** (offline; bypass the Gradle config cache — pre-existing Gradle 9.7 cc issue in this environment) |
-| On-device | `app-arm64-v8a-debug.apk` installed via `adb install -r` on a **Xiaomi POCO F6 (HyperOS, KernelSU root, arm64)**; app launched, root granted, onboarding/dashboard/migrator screens asserted via `uiautomator dump`; crash buffer empty; process alive after interaction |
-| `ConventionGuardTest` invariants | intact (run-gate `tryAcquire`/`release` pairing; no `withRun` in `TransferService`) |
+| `cd engine && cargo test --offline` | **146 passed, 0 failed** (17 Rust modules, ~10.6k lines) |
+| Rust formatting / lints | `cargo fmt --check` clean; `cargo clippy --offline --all-targets -- -D warnings` clean |
+| Kotlin unit tests (`app/src/test`) | **1,002 passed, 0 failed / 0 errors / 0 skipped** via `sh gradlew testDebugUnitTest --no-configuration-cache --rerun-tasks -Pdroidvault.skipRustEngine=true` (87 test files; 95 XML suites; 112 main Kotlin files, ~53.8k lines) |
+| `sh gradlew compileDebugKotlin` / `assembleDebug` | **BUILD SUCCESSFUL** (offline, `--no-configuration-cache`) |
+| On-device (2026-12-31) | Debug APK installed and launched on **Xiaomi POCO F6 (HyperOS, KernelSU, Android 17/API 37, `d663af57`)**; forced Device Info repack then `--verify-apps` **OK:7 CORRUPT:0** in 808 ms; full `FOR RESTORE TESTING` run (7 apps, ~700 MB) **ok=7 fail=0 skip=0** in 4 s, restore journal cleared and ownership correct; deployed engine hash matched bundled (`56b01bc65c5412b43bc4313df92b7c89`) |
+| `ConventionGuardTest` invariants | intact; strict guards made structural (not count-pinned) and mutation-checked |
+
+The 2026-12-30 device pass on the same reference device also verified the debug build's launch, root grant, onboarding, dashboard, migrator and pre-restore backup switch (off and on paths), with 0 crashes in the crash buffer. Counts before this pass were 947 Kotlin + 136 Rust; the 2026-12-31 portability/speed additions brought them to 1,002 + 146.
 
 ---
 
@@ -130,21 +135,152 @@ against base `3853205` with **zero conflicts**, both sides verified intact:
   no force-push. Verify the exact tip with `git ls-remote origin master` —
   remote state is authoritative, not this file.
 
+### 2.9 Post-4.0.1 correctness and build fixes (`1f29091`–`a49d7b8`)
+
+Landed between the 4.0.1 tag and the portability/speed pass:
+
+- **CI + local test docs (`1f29091`)** — `.github/workflows/ci.yml` runs Rust
+  tests/formatting and Kotlin `testDebugUnitTest` with the Rust tasks excluded;
+  SETUP documents `--no-configuration-cache` and the task exclusions.
+- **MMS restore/backup honesty (`5456427`, `5ba7489`, `108f2ea`)** — restore
+  counts failed headers/parts/attachments/addresses, reads the store back with
+  the same signature as dedupe, stages the signature only after the header lands,
+  treats a failed signature query as unverified (not empty), and reports backup
+  failures through `onItemFailure`. Content `--bind` values go through one
+  backslash/colon escaping helper (`SmsViaRoot.cliEscape`).
+- **Wi-Fi fail-closed cleanup (`96510bb`)** — removed the dead open-network
+  restore arm (`classify_key_mgmt` has no `Some(open)`; empty mask is
+  OWNER_ABUNDONED and skipped) and pinned `encode(0) -> None`.
+- **Targets file + diagnostics (`3914cf5`)** — staging replaces the live targets
+  file via rename without `rm -f`; device failures that had only reached logcat
+  (contacts import, SMS/MMS read+restore, RCS backup, call-log dedupe) now write
+  diagnostics lines.
+- **Transfer safety (`0ef82b3`)** — export/import take `RunCoordinator` unless
+  `gateHeld`; a failed split warning returns the good single archive as
+  `Result.Exported`; `Merge.REPLACE` replaces device files and reports failures;
+  KEEP import counts already-present bytes for progress.
+- **Guards structural, not count-pinned (`d2076cf`)** — STABILITY consent
+  defaults corrected; duplicate sidecar helper removed; count-pinned guards
+  rewritten as property checks and mutation-checked.
+- **Portable Rust build / Kotlin-only option (`06a36c1`)** — NDK prebuilt path
+  derives from host OS; `-Pdroidvault.skipRustEngine=true` skips cross-compile
+  and uses the present engine libraries.
+- **State extraction (`1f2db03`)** — `ThemePreferences`, `TabSelection` and
+  `HomeShortcuts` extracted from `MainViewModel` without changing public API.
+- **Contacts restore (`105ce48`)** — quoted-printable soft wraps unfolded,
+  valid hex decoded, pure `ContactVCard` helper, existing name+phone pairs
+  skipped, `written` counted only after batch success; repeat restores idempotent.
+- **Trash sidecars (`5e34d2b`)** — `.sha256` sidecars travel with quarantined
+  single-file archives and return on undo; `deleteArchivedFolders` refreshes the
+  trash card immediately; guards mutation-checked, including a real-span guard.
+- **Space probes (`5a16d25`, `037175d`)** — export free space walks to the
+  nearest existing ancestor (`VaultTransferManager.freeSpaceKb`, null when
+  unknown); a failed `df` (`-1`) passes the scheduled-run space gate instead of
+  being read as 0 KB.
+- **Device health detail (`016d691`)** — the healthy check names only the rows
+  the engine actually reported, so a deleted Folders archive is not promised.
+- **UI/UX truthfulness (`a49d7b8`)** — expanded device/export rows no longer
+  overlap; import progress/size/labels/errors and installer headings/durations
+  report the real work; settings titles, navigation wording and plurals fixed.
+
+### 2.10 Vault portability, allocation and speed pass (`2484f63`)
+
+**Portable folder names and allocation (`VaultFolders.kt`, `ShellQuote.kt`).**
+`ShellQuote.safeLabel` now produces names safe to copy through Android storage,
+MTP, FAT32 and Windows: it replaces path separators and `: * ? < >` with `_`/`-`,
+removes pipe, quote, dollar, backtick and apostrophe characters, strips control
+characters, trims leading dots and trailing dots/spaces, prefixes reserved DOS
+device names with `_`, rejects dot-only results, caps to 255 UTF-8 bytes / 128
+UTF-16 units on code-point boundaries, and leaves already-portable names
+byte-identical. A
+single `VaultFolders.Allocator` per area (`Apps/User`, `Apps/System`) assigns
+each app a folder before the parallel app-list fetch: an app keeps any folder it
+already owns (preferring the current label's portable match), a free portable
+name is used unchanged, and collisions (same label, same sanitised result,
+case-only) get deterministic `<base> (<package>)` names with ` 2`, ` 3` suffixes,
+sorted by package name so results are stable. `AppInfo.vaultFolder` carries the
+resolved folder through every reader/writer/availability probe/restore target;
+`AppDetailLoader` falls back to `safeLabel` only for entries built before
+resolution.
+
+**Migration, pending moves and index repair (`VaultExtensionMigration.kt`).**
+Startup (and after import) renames non-portable folders and case-collision
+losers, one single-line shell call per folder, never overwriting an occupied
+destination. Pending moves persist in prefs before any rename; a move is kept
+only when exactly one of source/destination exists, both-present means the
+destination is occupied and the move is replanned rather than applied, and
+confirmation comes from the vault's own state (destination present, source
+gone) rather than exit status. Index repair asks which entry paths name missing
+folders whose resolved/portable name exists on disk, so stale entries from
+earlier launches are fixed; rewritten index is copied through the root shell,
+size-verified, and read-back markers travel with the paths. Legacy
+colon-named folders stay restorable until migration completes.
+
+**Target protocol and display labels (`engine/src/targets.rs`,
+`MigratorManager.kt`).** The pipe-delimited target's 11th optional field carries
+the display label separately from the folder. The engine uses the folder for
+`Apps/<area>/<folder>`, label for progress/`Meta.txt`/installer output, and a
+legacy 10-field line falls back to `label = folder`. `valid_folder_name` rejects
+empty, `.`, `..`, `/`, `\`, `|`, control chars and >512 bytes while accepting
+legacy colon names for restore.
+
+**Engine performance (preserving safety).** `archive::PIPELINE_POLL` drops from
+1 s to 25 ms, paired with `command::CancelWatch`: the cancel flag is read every
+poll while the expensive `pidof` owner check is spent at most once per second
+(first check included). `JOURNAL_LOCK` serialises bundle journal updates so
+concurrent packs cannot drop a registered child. SSAID XML is decoded once per
+engine run and cached, invalidated on failed write; restore reads an app's UID
+with `fs::metadata` instead of `stat -c %u`; system `SysPath` is derived from the
+partition APK path before falling back to `dumpsys`; clippy-driven cleanups.
+`archive_valid` stays after `pack_files`. Remaining per-app spawns
+(`get_permissions` dumpsys/appops, `stat -c %C`, `tree_kb`, `du -sk`) are
+recorded as the next target.
+
+**Verification (2026-12-31, debug build, reference POCO F6 `d663af57`).**
+Kotlin suite: 1,002 tests, 0 failed/errors/skipped; Rust: 146 tests. Device:
+bundled/deployed engine hashes matched (`56b01bc65c5412b43bc4313df92b7c89`), app
+installed/launched; forced repack of Device Info followed by `--verify-apps`
+returned `OK:7 CORRUPT:0` in 808 ms; full `FOR RESTORE TESTING` restore of 7
+apps (~700 MB) returned `ok=7 fail=0 skip=0` in 4 s, restore journal cleared and
+ownership correct. This was a debug build, not the release APK.
+
+### 2.11 Documentation and local-only records (2026-12-31)
+
+Tracked docs (`README.md`, `docs/STABILITY.md`, `docs/AUTOMATION.md`,
+`docs/SETUP.md`, `docs/DEVELOPMENT-LOG.md`) updated to current counts, 4.0.1
+release and post-4.0.1 work, `.vault` archive names, portable folder rules,
+engine protocol and performance changes, and test commands. Local-only
+`AGENTS.md`/`AUDIT.md` (gitignored) got the 2026-12-31 verification entry,
+extended invariant 79, new invariant 82, refreshed source map, AUDIT findings
+§2.120–§2.128 and §3 resolution log. No code changed in this docs commit.
+
 ---
 
 ## 3. Environment notes for agents working here
 
-- **Restricted sandboxes have no network.** Use `cargo test --offline`,
-  `sh gradlew --offline …`. Kotlin unit tests fail to resolve junit offline —
-  that is the environment, not the code. `assembleDebug` works from cache.
-- **No rustfmt installed**; `cargo fmt --check` cannot run here.
+- **The environment used for this pass has network and a full Rust toolchain.**
+  Use `cargo test --offline` when cache-only is desired; `cargo fmt --check` and
+  `cargo clippy --offline --all-targets -- -D warnings` both run cleanly now.
+  Kotlin unit tests run offline from the Gradle cache — the old claim that
+  junit 4.13.2 was missing is stale.
+- **Kotlin test command that actually executes:**
+  `sh gradlew testDebugUnitTest --no-configuration-cache --rerun-tasks -Pdroidvault.skipRustEngine=true`.
+  `--rerun-tasks` is required because incremental tasks can report success while
+  a source file is broken. Read test XMLs under
+  `app/build/test-results/testDebugUnitTest/` for counts; do not trust a cached
+  green task.
 - **Use `sh gradlew`**, never `./gradlew` (wrapper is not executable in-repo).
 - **Android SDK/NDK and adb are available** in the full-privilege environment;
-  a test device may be attached.
-- Gradle 9.7 config cache misbehaves in this environment — bypass it, don't
-  debug it.
+  the reference device is POCO F6 `d663af57` (Android 17/API 37, KernelSU, root
+  shell `su -c '...'`, vault `/storage/emulated/0/DroidVault`). Use only
+  `TEST LABEL` apps and `FOR BACKUP TESTING` / `FOR RESTORE TESTING` configs.
+- Gradle 9.7 config cache misbehaves in this environment — pass
+  `--no-configuration-cache`, and delete `.gradle/configuration-cache/` if
+  warning paths point at an old directory.
 - The worktree pattern: development happens in agent worktrees branched from
   `master`; the user's own checkout is elsewhere and must not be touched.
+- Device UI: dump the current screen before tapping; dumps do not report
+  Compose enabled state; inspect frames with `tools/capture.sh`.
 
 ## 4. Remaining backlog (deliberately deferred, with reasons)
 
@@ -156,4 +292,6 @@ against base `3853205` with **zero conflicts**, both sides verified intact:
 | Coil 2 → 3 migration | Deferred | Separate UI-regression task (STABILITY checklist). |
 | Gradle dependency verification (`verification-metadata.xml`) | Open | Last step for a hardened release beyond libsu SHA pinning. |
 | Motion plan **phase 4** (shared-element transitions, count-ups, extra pull-to-refresh) | Parked | Optional polish; phases 1–3 shipped. |
+| Remaining per-app engine spawns (`get_permissions` dumpsys/appops, `stat -c %C`, `tree_kb`, `du -sk`) | Open | Measured as the next fixed-cost target after the 2026-12-31 speed pass; `archive_valid` remains after `pack_files` by design. |
+| Release-APK verification of the post-4.0.1 portability/speed work | Open | Verified on the debug build only; the release build has not been run on device for these changes. |
 | Multi-device field testing | Open | Everything is verified on exactly one device. |

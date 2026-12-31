@@ -52,20 +52,41 @@ switches calling `MainViewModel.setFastInstallAllowed/setSsaidRestoreAllowed/set
 - Scheduled runs tell the truth too: `AutomationRunner` records CANCELLED /
   FAILED when the engine never started, instead of marking the plan as success.
 
+## Vault folder portability (2026-12-31)
+- A backup folder is the single portable name every reader/writer resolves via
+  `AppInfo.vaultFolder` / `VaultFolders.folderFor`; `ShellQuote.safeLabel`
+  strips/replaces storage- and Windows-invalid characters, control chars,
+  trailing dots/spaces, and reserved DOS device names, and caps names at 255
+  UTF-8 bytes (128 UTF-16 units). Two apps that collide case-insensitively get a
+  deterministic `<base> (<package>)` folder rather than sharing an archive.
+- Startup migration (and the pass after a vault import) renames non-portable
+  and case-collision folders one single-line shell call at a time, never over an
+  occupied destination. Pending moves persist across a kill; index repair follows
+  the disk and moves read-back markers with the paths. A folder with both source and destination present is
+  replanned, never overwritten. Legacy colon-named folders remain restorable.
+- The engine target protocol carries the display label in an optional 11th
+  field, separate from the folder (legacy 10-field lines use label=folder), so
+  restores show the app's real name even for a disambiguated folder. Folder
+  validation rejects empty/`.`/`..`/separators/control chars/>512 bytes.
+
 ## Known gaps (accepted)
 - Backups are stored **unencrypted** on disk (SHA-256 sidecars are integrity, not confidentiality). Decision 2026-09-12: passphrase-based at-rest encryption (engine-side AEAD) is deferred — revisit if backups start leaving the device routinely. If added later: engine-side ChaCha20-Poly1305 with an RFC-vector-verified KDF, passphrase held only for the run, and a documented no-recovery story.
 
 ## Release checklist
-- [ ] Tests pass: `sh gradlew testDebugUnitTest` and `cd engine && cargo test`
+- [ ] Tests pass: `sh gradlew testDebugUnitTest --no-configuration-cache -Pdroidvault.skipRustEngine=true` and `cd engine && cargo test --offline && cargo fmt --check && cargo clippy --offline --all-targets -- -D warnings`
 - [ ] Bump `versionCode` in `app/build.gradle.kts` on every release (backend engine version gate in `BackendInstaller` compares it).
 - [ ] Coil2 (`io.coil-kt:coil-compose:2.7.0`) kept intentionally; Coil3 migration (`io.coil-kt.coil3:coil-compose:3.6.x`, `coil.compose` -> `coil3.compose`) is a separate UI-regression task.
 - [x] `libsu 6.0.0` — pinned to the tag's commit SHA (`8c3e80ffe466b89ff875471e542d77e6a1b480c5`) in `gradle/libs.versions.toml` instead of the floating tag name; JitPack resolves it identically. Remaining step for a hardened release: enable Gradle dependency verification (`gradle/verification-metadata.xml`).
 
-## Recent verified state (2026-12-30)
-- Engine crate versioned `1.0.0`; `cargo test` 136/136 (offline, locked).
-- Kotlin suite: 947 `@Test`s; `compileDebugKotlin` + `assembleDebug` green.
-  Unit-test task not runnable in the offline sandbox (junit missing from the
-  Gradle cache — environment limitation).
-- Debug APK installed and exercised on-device (POCO F6, HyperOS, KernelSU):
-  launch, root grant, onboarding, dashboard, migrator; crash buffer empty.
+## Recent verified state (2026-12-31)
+- Engine crate versioned `1.0.0`; `cargo test --offline` **146 passed, 0 failed**;
+  `cargo fmt --check` clean; `cargo clippy --offline --all-targets -- -D warnings` clean.
+- Kotlin suite: **1,002 `@Test`s across 95 XML suites (87 test files), 0 failed / 0 errors /
+  0 skipped** with `--rerun-tasks -Pdroidvault.skipRustEngine=true`; 112 main
+  Kotlin files, 87 test files, 17 Rust files; `compileDebugKotlin` + `assembleDebug` green.
+- On-device (POCO F6, HyperOS, KernelSU, `d663af57`, debug build): installed and
+  launched; after forcing a Device Info repack, `--verify-apps` returned
+  `OK:7 CORRUPT:0` in 808 ms; a full `FOR RESTORE TESTING` restore (7 apps,
+  ~700 MB) returned `ok=7 fail=0 skip=0` in 4 s with the restore journal cleared
+  and ownership correct; deployed engine hash matched the bundled engine.
 - See [DEVELOPMENT-LOG.md](DEVELOPMENT-LOG.md) for the full record.
