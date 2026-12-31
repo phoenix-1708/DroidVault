@@ -43,6 +43,15 @@ switches calling `MainViewModel.setFastInstallAllowed/setSsaidRestoreAllowed/set
 - `FlashOps` created — a validated facade over `FlashManager` and the shell.
 - Preferences: `AppPrefs` (`utils/AppPrefs.kt`) is now the repository for the shared settings files (`droidvault_prefs`: vault path, state-offer marker; `droidvault_transfer_prefs`: split choice). Every cross-class reader/writer of `base_path` and the state markers goes through it. Deliberate remainders: `SettingsManager.migrateFolder`/`autoDetectFolder` (receive the prefs handle as a parameter from onboarding), `LegacyMigration` (one-shot upgrade code), and the view-state keys only `MainViewModel` reads (theme, accent, last tab). Domain stores (`AutomationStore`, `BackupFolderStore`, `VaultVerdictStore`, …) own their own files and stay repositories for their slices.
 
+## Pre-restore backup (invariant 80, merged 2026-12-30)
+- Opt-in (Settings → `AppState.preRestoreBackup`): a live backup of each app is
+  taken immediately BEFORE its restore, so a failed or unwanted restore can
+  never destroy the only good copy. Wired through `PreRestoreBackup` model,
+  `InstallerPolicy`, `MigratorManager` (`RunOutcome` + part-size helpers) and
+  the device-data restore plumbing in `MainViewModel`.
+- Scheduled runs tell the truth too: `AutomationRunner` records CANCELLED /
+  FAILED when the engine never started, instead of marking the plan as success.
+
 ## Known gaps (accepted)
 - Backups are stored **unencrypted** on disk (SHA-256 sidecars are integrity, not confidentiality). Decision 2026-09-12: passphrase-based at-rest encryption (engine-side AEAD) is deferred — revisit if backups start leaving the device routinely. If added later: engine-side ChaCha20-Poly1305 with an RFC-vector-verified KDF, passphrase held only for the run, and a documented no-recovery story.
 
@@ -51,3 +60,12 @@ switches calling `MainViewModel.setFastInstallAllowed/setSsaidRestoreAllowed/set
 - [ ] Bump `versionCode` in `app/build.gradle.kts` on every release (backend engine version gate in `BackendInstaller` compares it).
 - [ ] Coil2 (`io.coil-kt:coil-compose:2.7.0`) kept intentionally; Coil3 migration (`io.coil-kt.coil3:coil-compose:3.6.x`, `coil.compose` -> `coil3.compose`) is a separate UI-regression task.
 - [x] `libsu 6.0.0` — pinned to the tag's commit SHA (`8c3e80ffe466b89ff875471e542d77e6a1b480c5`) in `gradle/libs.versions.toml` instead of the floating tag name; JitPack resolves it identically. Remaining step for a hardened release: enable Gradle dependency verification (`gradle/verification-metadata.xml`).
+
+## Recent verified state (2026-12-30)
+- Engine crate versioned `1.0.0`; `cargo test` 136/136 (offline, locked).
+- Kotlin suite: 947 `@Test`s; `compileDebugKotlin` + `assembleDebug` green.
+  Unit-test task not runnable in the offline sandbox (junit missing from the
+  Gradle cache — environment limitation).
+- Debug APK installed and exercised on-device (POCO F6, HyperOS, KernelSU):
+  launch, root grant, onboarding, dashboard, migrator; crash buffer empty.
+- See [DEVELOPMENT-LOG.md](DEVELOPMENT-LOG.md) for the full record.

@@ -50,6 +50,13 @@ The full list is in the
 [release notes](https://github.com/phoenix-1708/DroidVault/releases/tag/v4.0.0).
 The short version:
 
+- **A restore can no longer destroy your only copy.** With the opt-in
+  *pre-restore backup* (Settings), a live backup of each app is taken right
+  before its restore — a failed restore leaves the previous state recoverable.
+- **The interface moves.** Press springs on every button, haptic ticks on key
+  actions, crossfades when the theme or accent changes, animated empty states
+  and progress values — with reduced motion respected.
+
 - **The app is no longer blue.** A muted plum accent, warm greys instead of
   blue-tinted surfaces, and every filled action is a soft plate rather than a
   bright slab. The button that deletes wears the error colour, so the only
@@ -164,6 +171,7 @@ see [Credits](#-credits).
 | **Backup / Restore Device Data** | SMS & MMS, call logs, contacts, Wi-Fi, wallpaper, Bluetooth |
 | **Backup / Restore Folders** | Any folder you nominate, including `Android/data` |
 | **Dry-run preview** | What a configuration *will* do — the apps it covers, the device data it handles, the apps it leaves out |
+| **Pre-restore backup** | Opt-in live backup taken immediately before a restore — a failed restore never destroys the only good copy |
 | **Manage Backups** | Verify archives and delete them — into the trash first. App and device archives alike, each with its size, date and health |
 | **Export / Import** | Move the whole vault to another phone as one file |
 
@@ -213,8 +221,8 @@ Scheduled runs that execute **headlessly**, with the app closed.
 | **Compression** | `zapdos` — a zstd fork; see [Credits](#-credits) |
 | **Native targets** | Engine cross-compiled for `arm64-v8a`, `armeabi-v7a`, `x86_64`; release APKs are split and ship `arm64-v8a` and `armeabi-v7a` |
 
-Roughly **50k lines of Kotlin**, **10k of Rust**, and **1,056 tests**
-(920 Kotlin + 136 Rust) run on every release.
+Roughly **50k lines of Kotlin**, **10k of Rust**, and **1,083 tests**
+(947 Kotlin + 136 Rust) run on every release.
 
 ---
 
@@ -494,6 +502,7 @@ inside it — is in [`CREDITS.md`](CREDITS.md).
 | [`docs/AUTOMATION.md`](docs/AUTOMATION.md) | Headless triggers and external automation |
 | [`docs/SETUP.md`](docs/SETUP.md) | Release secrets, tagging, publishing |
 | [`docs/STABILITY.md`](docs/STABILITY.md) | Crash handling and failure modes |
+| [`docs/DEVELOPMENT-LOG.md`](docs/DEVELOPMENT-LOG.md) | What was done recently, verified state, and the deferred backlog |
 | [`CREDITS.md`](CREDITS.md) | Attribution chain |
 
 ---

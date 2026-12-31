@@ -67,7 +67,8 @@ the only way past that is for the user to uninstall first — dropping their
 preferences, their scheduled jobs and their root grant. Check the highest code in
 `app/build.gradle.kts` and any existing release, and go above both. This is not
 theoretical: a major-version "series" convention put 2.0.0 *below* the band 1.x
-had already published, and nobody could install it (`AUDIT.md` §2.64).
+had already published, and nobody could install it (historical audit log
+§2.64 — the audit file itself is not shipped in this repository).
 
 **2. Write the release notes.** They live in `.github/release-notes/<tag>.md` —
 one file per release, and the workflow publishes that file verbatim as the
@@ -90,7 +91,7 @@ on your machine and the APK GitHub Actions builds are not the same bytes — for
 the Rust engine they differ substantially, because Rust binaries are not
 reproducible across toolchains, and the source can be identical. Download the
 file from the release page, install it, and drive it. Until then you have tested
-a build nobody receives (`AUDIT.md` §2.66).
+a build nobody receives (historical audit log §2.66).
 
 ```sh
 gh release download v2.0.0 -R phoenix-1708/DroidVault -p arm64-v8a-release.apk
