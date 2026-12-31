@@ -5,7 +5,9 @@ use crate::{
 use std::collections::{BTreeSet, HashMap};
 use std::env;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Instant;
 
 #[derive(Clone, Copy)]
@@ -246,7 +248,7 @@ pub fn dispatch(args: &[String]) -> Result<(), String> {
             let expected = arg(3).parse::<u64>().unwrap_or(0);
             transfer::transfer_extract(arg(1), arg(2), expected)
         }
-        "--transfer-survey" => transfer::transfer_survey(&args.get(1..).unwrap_or(&[]).to_vec()),
+        "--transfer-survey" => transfer::transfer_survey(args.get(1..).unwrap_or(&[])),
         "--transfer-split" => {
             let size = arg(3).parse::<u64>().unwrap_or(0);
             transfer::transfer_split(arg(1), arg(2), size)
@@ -305,16 +307,6 @@ fn app_base(path: &str) -> Result<PathBuf, String> {
         normalized
     })
     .join("Apps"))
-}
-
-fn safe_label(label: &str) -> bool {
-    !label.is_empty()
-        && label.len() <= 512
-        && label != "."
-        && label != ".."
-        && !label.contains('/')
-        && !label.contains('|')
-        && !label.chars().any(char::is_control)
 }
 
 fn effective_components(target: &targets::Target, global: Components) -> Components {
@@ -387,12 +379,13 @@ fn run_apps(restore: bool, raw_components: &str, base_path: &str) -> Result<(), 
         restore::heal_journal();
     }
 
+    let mut cancel = command::CancelWatch::new();
     for (index, app) in apps.iter().enumerate() {
-        if command::cancelled() {
+        if cancel.check() {
             protocol::raw("ACTION:CANCELLED");
             break;
         }
-        if !safe_label(&app.label) {
+        if !targets::valid_folder_name(&app.folder) {
             protocol::error("Invalid app label in target list");
             continue;
         }
@@ -414,9 +407,9 @@ fn run_apps(restore: bool, raw_components: &str, base_path: &str) -> Result<(), 
             percent,
             weight,
         );
-        let dir = base.join(&app.kind).join(&app.label);
+        let dir = base.join(&app.kind).join(&app.folder);
         let result = if restore {
-            restore_app(app, &dir, comps, &running, &mut free_kb)
+            restore_app(app, &dir, comps, &running, &mut free_kb, &mut cancel)
         } else {
             backup_app(app, &dir, comps, &running)
         };
@@ -792,6 +785,7 @@ fn restore_app(
     comps: Components,
     running: &BTreeSet<String>,
     free_kb: &mut HashMap<String, u64>,
+    cancel: &mut command::CancelWatch,
 ) -> Result<(), String> {
     fs::create_dir_all(command::TEMP_DIR).map_err(|e| e.to_string())?;
     let app_archive = vault::existing_archive(dir, "App");
@@ -815,12 +809,11 @@ fn restore_app(
             let _ = command::status("cmd", ["package", "disable", &app.package]);
         }
     }
-    let uid = command::text(
-        "stat",
-        ["-c", "%u", format!("/data/data/{}", app.package).as_str()],
-    )
-    .trim()
-    .to_string();
+    // Read the owner from the filesystem directly: `stat -c %u` was one fork
+    // per restored app for a value `fs::metadata` already carries.
+    let uid = fs::metadata(format!("/data/data/{}", app.package))
+        .map(|m| m.uid().to_string())
+        .unwrap_or_default();
     let installed = !uid.is_empty();
     let meta = Meta::read(dir);
 
@@ -903,7 +896,7 @@ fn restore_app(
                 needed,
                 available,
             );
-            if command::cancelled() {
+            if cancel.check() {
                 return Err("operation cancelled".into());
             }
             if outcome.ok() {
@@ -943,7 +936,11 @@ fn restore_app(
             protocol::part(&app.package, "AndID", 3, "consent off");
         } else {
             protocol::part(&app.package, "AndID", 1, "");
-            if write_ssaid(&app.package, &meta.ssaid) {
+            if write_ssaid(
+                &app.package,
+                &meta.ssaid,
+                if uid.is_empty() { None } else { Some(&uid) },
+            ) {
                 protocol::part(&app.package, "AndID", 2, "");
             } else {
                 protocol::part(&app.package, "AndID", 4, "not applied");
@@ -1003,6 +1000,39 @@ fn keep_files(pkg: &str, part: &str, dir: &Path, names: &[String]) {
     );
 }
 
+/// System partition prefixes `SysPath` is only recorded for.
+fn is_system_path(path: &str) -> bool {
+    [
+        "/system/",
+        "/system_ext/",
+        "/product/",
+        "/vendor/",
+        "/oem/",
+        "/odm/",
+    ]
+    .iter()
+    .any(|prefix| path.starts_with(prefix))
+}
+
+/// The package's `codePath` derived from its base APK path.
+///
+/// `dumpsys package <pkg>` was spawned for every system app in a backup only to
+/// read `codePath=`, and `codePath` is the directory containing the base APK.
+/// Empty or malformed source paths fall back to the dumpsys read so the
+/// recorded field keeps its old meaning.
+fn sys_path_from_apk(apk_path: &str) -> Option<&str> {
+    if apk_path.is_empty() || !apk_path.ends_with(".apk") {
+        return None;
+    }
+    let parent = Path::new(apk_path).parent()?;
+    let text = parent.to_str()?;
+    if is_system_path(text) {
+        Some(text)
+    } else {
+        None
+    }
+}
+
 fn write_meta(app: &targets::Target, dir: &Path, meta: &Meta) -> Result<(), String> {
     let mut text = format!(
         "Name={}\nPackage={}\nVersion={}\nVersionCode={}\nAppSize={}\nDataExtSize={}\nMediaOBBSize={}\n",
@@ -1038,19 +1068,17 @@ fn write_meta(app: &targets::Target, dir: &Path, meta: &Meta) -> Result<(), Stri
         text.push_str(&format!("Consistent={}\n", meta.consistent));
     }
     if app.kind == "System" {
-        let dump = command::text("dumpsys", ["package", &app.package]);
-        if let Some(path) = dump
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("codePath="))
+        let derived = sys_path_from_apk(&app.apk_path).map(str::to_string);
+        let path = derived.or_else(|| {
+            command::text("dumpsys", ["package", &app.package])
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("codePath="))
+                .map(str::to_string)
+        });
+        if let Some(path) = path
+            && is_system_path(&path)
         {
-            if path.starts_with("/system/")
-                || path.starts_with("/product/")
-                || path.starts_with("/vendor/")
-                || path.starts_with("/oem/")
-                || path.starts_with("/odm/")
-            {
-                text.push_str(&format!("SysPath={path}\n"));
-            }
+            text.push_str(&format!("SysPath={path}\n"));
         }
     }
     // Streamed into a temp path and renamed over the destination, like every
@@ -1076,6 +1104,30 @@ fn write_meta(app: &targets::Target, dir: &Path, meta: &Meta) -> Result<(), Stri
 
 /// Per-app SSAID store. Android 14+ holds it as ABX (magic `ABX\0`), not text.
 const SSAID_PATH: &str = "/data/system/users/0/settings_ssaid.xml";
+
+/// The decoded SSAID XML, kept for the lifetime of one engine run.
+///
+/// Every backed-up app reads this file, and on Android 14+ each read decoded
+/// the ABX container by spawning `abx2xml` (measured ~470 ms on the reference
+/// device) — once per app for a 3 KB system file. The store is only written by
+/// [`write_ssaid`], which updates or clears this copy, so each run decodes it
+/// at most once.
+static SSAID_CACHE: Mutex<Option<String>> = Mutex::new(None);
+
+fn cached_ssaid_xml(path: &Path) -> Option<String> {
+    let mut guard = SSAID_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = guard.as_ref() {
+        return Some(cached.clone());
+    }
+    let decoded = read_ssaid_xml(path)?;
+    *guard = Some(decoded.clone());
+    Some(decoded)
+}
+
+fn invalidate_ssaid_cache() {
+    let mut guard = SSAID_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = None;
+}
 
 /// Does this file carry the ABX magic?
 ///
@@ -1129,7 +1181,7 @@ fn read_ssaid(package: &str) -> Option<String> {
     if !command::valid_package(package) {
         return None;
     }
-    ssaid_from_text(&read_ssaid_xml(Path::new(SSAID_PATH))?, package)
+    ssaid_from_text(&cached_ssaid_xml(Path::new(SSAID_PATH))?, package)
 }
 
 /// The SSAID for `package` in already-decoded XML. Pure, so the parsing — the
@@ -1142,7 +1194,7 @@ fn ssaid_from_text(xml: &str, package: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-fn write_ssaid(package: &str, value: &str) -> bool {
+fn write_ssaid(package: &str, value: &str, known_uid: Option<&str>) -> bool {
     if !command::valid_package(package)
         || value.is_empty()
         || !value.bytes().all(|b| b.is_ascii_hexdigit())
@@ -1156,7 +1208,7 @@ fn write_ssaid(package: &str, value: &str) -> bool {
     // is why nothing was corrupted, but it also meant a correct backup could
     // never be restored. Reading as text and writing back would have destroyed
     // the ABX framing had the read ever succeeded.
-    let Some(original) = read_ssaid_xml(path) else {
+    let Some(original) = cached_ssaid_xml(path) else {
         return false;
     };
     let mut found = false;
@@ -1183,7 +1235,11 @@ fn write_ssaid(package: &str, value: &str) -> bool {
         // "not applied" for every genuine restore — found on device:
         // `PART:AndID|STATE:4|REASON:not applied` immediately after the APK was
         // reinstalled.
-        let Some(uid) = ssaid_uid(package) else {
+        let Some(uid) = known_uid
+            .filter(|u| !u.is_empty() && u.bytes().all(|b| b.is_ascii_digit()))
+            .map(str::to_string)
+            .or_else(|| ssaid_uid(package))
+        else {
             return false;
         };
         let next_id = original
@@ -1240,6 +1296,9 @@ fn write_ssaid(package: &str, value: &str) -> bool {
         fs::write(&staged, format!("{rewritten}\n")).is_ok()
     };
     if !encoded {
+        // The cached XML no longer describes what is on disk reliably; force a
+        // fresh read next time rather than building a later write on it.
+        invalidate_ssaid_cache();
         let _ = fs::remove_file(&xml_tmp);
         let _ = fs::remove_file(&staged);
         return false;
@@ -1257,9 +1316,14 @@ fn write_ssaid(package: &str, value: &str) -> bool {
     // complete; after it the new one is. There is no state in between where
     // SettingsProvider can read a partial file.
     if fs::rename(&staged, path).is_err() {
+        invalidate_ssaid_cache();
         let _ = fs::remove_file(&xml_tmp);
         let _ = fs::remove_file(&staged);
         return false;
+    }
+    {
+        let mut guard = SSAID_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(format!("{rewritten}\n"));
     }
     let _ = fs::remove_file(&xml_tmp);
     true
@@ -1303,10 +1367,10 @@ fn get_permissions(package: &str) -> String {
                 .next()
                 .unwrap_or_default()
                 .trim_end_matches(':');
-            if let Some(perm) = name.strip_prefix("android.permission.") {
-                if run_allow.contains(perm) {
-                    result.push_str(&format!("PERM:{perm}=true\n"));
-                }
+            if let Some(perm) = name.strip_prefix("android.permission.")
+                && run_allow.contains(perm)
+            {
+                result.push_str(&format!("PERM:{perm}=true\n"));
             }
         }
     }
@@ -1439,8 +1503,9 @@ fn install_apps(target_file: &str) -> Result<(), String> {
     }
     let input =
         fs::read_to_string(path).map_err(|e| format!("Cannot read install targets: {e}"))?;
+    let mut cancel = command::CancelWatch::new();
     for line in input.lines() {
-        if command::cancelled() {
+        if cancel.check() {
             protocol::raw("ACTION:CANCELLED");
             break;
         }
@@ -1850,6 +1915,44 @@ mod tests {
         // Substring matching would let "com.myairte" pick up com.myairtelapp.
         assert_eq!(super::ssaid_from_text(ABX_SAMPLE, "com.myairte"), None);
         assert_eq!(super::ssaid_from_text(ABX_SAMPLE, "myairtel"), None);
+    }
+
+    #[test]
+    fn sys_path_comes_from_the_partition_apk_without_spawning_dumpsys() {
+        assert_eq!(
+            super::sys_path_from_apk("/system_ext/priv-app/Settings/Settings.apk"),
+            Some("/system_ext/priv-app/Settings")
+        );
+        assert_eq!(
+            super::sys_path_from_apk("/product/app/Foo/Foo.apk"),
+            Some("/product/app/Foo")
+        );
+        // A non-system or malformed path yields nothing, which keeps the
+        // recorded SysPath the same as the dumpsys filter it replaces.
+        assert_eq!(super::sys_path_from_apk("/data/app/x/base.apk"), None);
+        assert_eq!(
+            super::sys_path_from_apk("/system_ext/priv-app/Settings"),
+            None
+        );
+        assert_eq!(super::sys_path_from_apk(""), None);
+    }
+
+    #[test]
+    fn ssaid_xml_is_decoded_once_and_invalidated_on_a_failed_write() {
+        let path =
+            std::env::temp_dir().join(format!("droidvault-ssaid-cache-{}.xml", std::process::id()));
+        std::fs::write(&path, "<settings><setting id=\"1\"/></settings>\n").unwrap();
+        super::invalidate_ssaid_cache();
+        let first = super::cached_ssaid_xml(&path).unwrap();
+        assert!(first.contains("id=\"1\""));
+        // Change the backing file: as long as the cache stands the old decode
+        // is returned, and once invalidated the new one is read.
+        std::fs::write(&path, "<settings><setting id=\"2\"/></settings>\n").unwrap();
+        assert!(super::cached_ssaid_xml(&path).unwrap().contains("id=\"1\""));
+        super::invalidate_ssaid_cache();
+        assert!(super::cached_ssaid_xml(&path).unwrap().contains("id=\"2\""));
+        super::invalidate_ssaid_cache();
+        let _ = std::fs::remove_file(&path);
     }
 }
 

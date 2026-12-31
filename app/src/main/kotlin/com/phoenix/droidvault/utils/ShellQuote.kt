@@ -98,6 +98,11 @@ object ShellQuote {
      */
     fun safeLabel(label: String): String {
         val stripped = label
+            // A tab is whitespace; every other control character (C0, DEL,
+            // C1) is invisible or breaks a listing/field, so none survives.
+            .map { if (it == '\t') ' ' else it }
+            .filterNot { it.isISOControl() }
+            .joinToString("")
             .replace('/', '_')
             .replace('\\', '_')
             .replace("|", "")
@@ -105,9 +110,6 @@ object ShellQuote {
             .replace("$", "")
             .replace("`", "")
             .replace("'", "")
-            .replace("\n", "")
-            .replace("\r", "")
-            .replace("\t", " ")
             // Storage- and Windows-refused characters. `": "` is replaced
             // before the bare colon so "Tachiyomi: X" reads "Tachiyomi - X"
             // and not "Tachiyomi- X".
@@ -119,7 +121,7 @@ object ShellQuote {
             .replace('>', '-')
             .trim()
             .trimStart('.')
-            .take(128)
+            .let { truncateFolderComponent(it) }
             .trim()
             // Accepted here, refused by Windows and FAT.
             .trimEnd('.', ' ')
@@ -129,14 +131,71 @@ object ShellQuote {
             .takeIf { it.isNotEmpty() && it.any { c -> c != '_' && c != '.' } }
             ?: "app"
         // A reserved device name is a name Windows cannot create, whatever
-        // extension follows it.
-        return if (RESERVED_DOS_NAMES.matches(portable)) "_$portable" else portable
+        // extension follows it. Leave room for the prefix so a long
+        // `CON.aaaa…` cannot become 256 bytes once `_` is added.
+        return if (RESERVED_DOS_NAMES.matches(portable)) {
+            "_" + truncateFolderComponent(
+                portable,
+                MAX_FOLDER_BYTES - 1,
+                MAX_LABEL_UNITS - 1
+            )
+        } else {
+            portable
+        }
+    }
+
+    /** Filesystems cap one name at 255 UTF-8 bytes. */
+    internal const val MAX_FOLDER_BYTES = 255
+
+    /** The most UTF-16 units a label or folder name may keep; pinned for stability. */
+    internal const val MAX_LABEL_UNITS = 128
+
+    /**
+     * Cap a name to both the historical 128-unit length and 255 UTF-8 bytes,
+     * on code-point boundaries.
+     *
+     * `take(128)` counted UTF-16 units, so 128 CJK characters became 384 UTF-8
+     * bytes — a directory name the filesystem itself refuses, and a copy to a
+     * PC fails on with only "invalid filename" to go on. Truncating on a
+     * surrogate pair boundary also avoids writing half an emoji.
+     */
+    internal fun truncateFolderComponent(
+        value: String,
+        maxBytes: Int = MAX_FOLDER_BYTES,
+        maxUnits: Int = MAX_LABEL_UNITS
+    ): String {
+        if (value.length <= maxUnits && value.toByteArray(Charsets.UTF_8).size <= maxBytes) {
+            return value
+        }
+        val out = StringBuilder()
+        var units = 0
+        var bytes = 0
+        var i = 0
+        while (i < value.length) {
+            val cp = value.codePointAt(i)
+            val chars = Character.charCount(cp)
+            val need = when {
+                cp <= 0x7F -> 1
+                cp <= 0x7FF -> 2
+                cp <= 0xFFFF -> 3
+                else -> 4
+            }
+            if (units + chars > maxUnits || bytes + need > maxBytes) break
+            out.appendCodePoint(cp)
+            units += chars
+            bytes += need
+            i += chars
+        }
+        return out.toString()
     }
 
     /**
-     * `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, with or
-     * without an extension.
+     * `CON`, `PRN`, `AUX`, `NUL`, `COM0`-`COM9`, `LPT0`-`LPT9` (including the
+     * superscript digits Windows also reserves), with or without an
+     * extension. `CONIN$` and `CONOUT$` cannot survive as output here because
+     * `$` is removed, so the names they collapse to (`CONIN`, `CONOUT`) are
+     * ordinary and safe.
      */
     private val RESERVED_DOS_NAMES =
-        Regex("(?i)^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\\..*)?$")
+        Regex("(?i)^(CON|PRN|AUX|NUL|COM[0-9\\u00B9\\u00B2\\u00B3]|LPT[0-9\\u00B9\\u00B2\\u00B3])(\\..*)?$")
 }

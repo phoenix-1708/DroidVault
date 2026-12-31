@@ -2,7 +2,9 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 pub const ZAPDOS: &str = "/data/adb/DroidVault/zapdos";
 pub const TEMP_DIR: &str = "/data/local/tmp/droidvault_apps";
@@ -14,9 +16,18 @@ pub const BUNDLE_JOURNAL: &str = "/data/adb/DroidVault/bund.pids";
 /// which ownership fix is still owed. Cleared by the pass that applies it.
 pub const RESTORE_JOURNAL: &str = "/data/adb/DroidVault/restore-journal.txt";
 
+/// Serialises this process's journal updates.
+///
+/// Two packs running at once would otherwise interleave a `forget_children`
+/// read-modify-write with another pipeline's `register_child` append, and the
+/// rename that replaces the journal would drop the child that was just
+/// registered — leaving `--kill-jobs` unable to reap it after a kill.
+static JOURNAL_LOCK: Mutex<()> = Mutex::new(());
+
 pub fn register_child(pid: u32, partial_output: Option<&str>) {
     use std::io::Write;
     let output = partial_output.unwrap_or("");
+    let _guard = JOURNAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Ok(mut journal) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -26,18 +37,26 @@ pub fn register_child(pid: u32, partial_output: Option<&str>) {
     }
 }
 
-pub fn forget_children(pids: &[u32]) {
-    let Ok(contents) = std::fs::read_to_string(BUNDLE_JOURNAL) else {
-        return;
-    };
-    let retained = contents
+/// The journal contents without lines whose PID is in `pids`.
+///
+/// Split out so the keep/drop rule is tested without the device's journal path.
+fn retain_child_lines(contents: &str, pids: &[u32]) -> String {
+    contents
         .lines()
         .filter(|line| {
             let pid = line.split('|').next().unwrap_or_default();
             !pids.iter().any(|candidate| candidate.to_string() == pid)
         })
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
+
+pub fn forget_children(pids: &[u32]) {
+    let _guard = JOURNAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(contents) = std::fs::read_to_string(BUNDLE_JOURNAL) else {
+        return;
+    };
+    let retained = retain_child_lines(&contents, pids);
     if retained.is_empty() {
         let _ = std::fs::remove_file(BUNDLE_JOURNAL);
     } else {
@@ -113,8 +132,64 @@ pub fn valid_package(package: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
 }
 
+/// The explicit user cancel flag. Cheap enough to check on every poll iteration.
+pub fn cancel_requested() -> bool {
+    Path::new(CANCEL_FLAG).exists()
+}
+
 pub fn cancelled() -> bool {
-    Path::new(CANCEL_FLAG).exists() || !status("pidof", ["com.phoenix.droidvault"])
+    cancel_requested() || !status("pidof", ["com.phoenix.droidvault"])
+}
+
+/// How often polling loops re-ask whether the owning app is still alive.
+///
+/// The flag file is still read on every call, so a user cancel is immediate.
+/// The process question is the expensive part (a `pidof` fork) and only needs
+/// the same one-second resolution it had when loops slept for a second between
+/// checks.
+const OWNER_CHECK_EVERY: Duration = Duration::from_secs(1);
+
+/// Cancellation watch for a polling loop that wakes often.
+///
+/// Polling tightly is what makes a finished pipeline seen promptly; spawning
+/// `pidof` on every 25 ms wake would spend more CPU checking than working. The
+/// first check still asks the process question so a loop that runs once behaves
+/// exactly like [`cancelled`].
+pub struct CancelWatch {
+    last_owner_check: Option<Instant>,
+}
+
+/// Whether a caller that last asked the process question at `last` should ask
+/// again at `now`. Split out so the cadence is pinned by a test without
+/// spawning `pidof`.
+fn owner_check_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| now.duration_since(at) >= OWNER_CHECK_EVERY)
+}
+
+impl CancelWatch {
+    pub fn new() -> Self {
+        Self {
+            last_owner_check: None,
+        }
+    }
+
+    pub fn check(&mut self) -> bool {
+        if cancel_requested() {
+            return true;
+        }
+        let now = Instant::now();
+        if owner_check_due(self.last_owner_check, now) {
+            self.last_owner_check = Some(now);
+            return !status("pidof", ["com.phoenix.droidvault"]);
+        }
+        false
+    }
+}
+
+impl Default for CancelWatch {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// How many [`checkpoint`] calls may pass before the process question is asked
@@ -137,7 +212,7 @@ static CHECKPOINTS: AtomicU32 = AtomicU32::new(0);
 /// handful of times (the common case for a small vault) behaves exactly like
 /// `cancelled()`.
 pub fn checkpoint() -> bool {
-    if Path::new(CANCEL_FLAG).exists() {
+    if cancel_requested() {
         return true;
     }
     if CHECKPOINTS
@@ -147,4 +222,33 @@ pub fn checkpoint() -> bool {
         return !status("pidof", ["com.phoenix.droidvault"]);
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owner_check_is_due_immediately_and_then_once_a_second() {
+        let now = Instant::now();
+        assert!(owner_check_due(None, now));
+        assert!(!owner_check_due(
+            Some(now),
+            now + Duration::from_millis(999)
+        ));
+        assert!(owner_check_due(Some(now), now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn forget_children_keeps_other_pids_and_their_partial_paths() {
+        let journal = "101|/tmp/a.tmp\n202|/tmp/b.tmp\n303|\n";
+        assert_eq!(retain_child_lines(journal, &[202]), "101|/tmp/a.tmp\n303|");
+    }
+
+    #[test]
+    fn forget_children_only_matches_whole_pids() {
+        // A substring match would let forgetting PID 10 drop PID 101's line.
+        let journal = "10|/tmp/a.tmp\n101|/tmp/b.tmp\n";
+        assert_eq!(retain_child_lines(journal, &[10]), "101|/tmp/b.tmp");
+    }
 }

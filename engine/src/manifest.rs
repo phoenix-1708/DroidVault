@@ -995,7 +995,7 @@ mod tests {
         // A refuted path loses its marker even though nothing about the entry
         // changed: a tampered archive keeps its sidecar, so `merge_verification`
         // keys it as unchanged bytes and would carry the marker forward.
-        assert!(mark_read_back(&base, &[], &[path.clone()]));
+        assert!(mark_read_back(&base, &[], std::slice::from_ref(&path)));
         let cleared = read(&base).unwrap();
         let cleared = cleared
             .entries

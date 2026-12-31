@@ -182,6 +182,7 @@ where
     F: FnMut() -> (u64, u64, &'static str),
 {
     let mut stalled = Stalled::new();
+    let mut cancel = command::CancelWatch::new();
     loop {
         let a_done = match first.try_wait() {
             Ok(status) => status.is_some(),
@@ -200,7 +201,7 @@ where
         if a_done && b_done {
             return true;
         }
-        if command::cancelled() {
+        if cancel.check() {
             kill_pair(first, second);
             return false;
         }
@@ -224,6 +225,7 @@ where
 /// child cannot outlive the process.
 fn supervise2_quiet(first: &mut Child, second: &mut Child) -> bool {
     let ceiling = std::time::Instant::now() + SURVEY_CEILING;
+    let mut cancel = command::CancelWatch::new();
     loop {
         let a_done = match first.try_wait() {
             Ok(status) => status.is_some(),
@@ -242,7 +244,7 @@ fn supervise2_quiet(first: &mut Child, second: &mut Child) -> bool {
         if a_done && b_done {
             return true;
         }
-        if command::cancelled() || std::time::Instant::now() >= ceiling {
+        if cancel.check() || std::time::Instant::now() >= ceiling {
             kill_pair(first, second);
             return false;
         }
@@ -257,6 +259,7 @@ where
     F: FnMut() -> (u64, u64, &'static str),
 {
     let mut stalled = Stalled::new();
+    let mut cancel = command::CancelWatch::new();
     loop {
         match child.try_wait() {
             Ok(Some(_)) => return true,
@@ -266,7 +269,7 @@ where
                 return false;
             }
         }
-        if command::cancelled() {
+        if cancel.check() {
             kill_child(child);
             return false;
         }
@@ -611,8 +614,9 @@ pub(crate) fn transfer_place(
     let mut added = 0u64;
     let mut kept = 0u64;
     let mut failed = 0u64;
+    let mut cancel = command::CancelWatch::new();
     for dir in dirs {
-        if command::cancelled() {
+        if cancel.check() {
             protocol::raw("ACTION:CANCELLED");
             return Ok(());
         }
@@ -720,10 +724,7 @@ pub(crate) fn transfer_survey(parts: &[String]) -> Result<(), String> {
     }
     let cat_ok = cat.wait().map(|s| s.success()).unwrap_or(false);
     let tar_ok = tar.wait().map(|s| s.success()).unwrap_or(false);
-    let listing = match reader.join() {
-        Ok(buf) => buf,
-        Err(_) => Vec::new(),
-    };
+    let listing = reader.join().unwrap_or_default();
     if !cat_ok || !tar_ok {
         return Err("Could not read what is inside the transfer file".into());
     }

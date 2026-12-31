@@ -5,6 +5,7 @@ import androidx.core.content.edit
 import com.phoenix.droidvault.models.VaultIndexPaths
 import com.phoenix.droidvault.utils.DroidVaultLogger
 import com.phoenix.droidvault.utils.ShellQuote
+import com.phoenix.droidvault.utils.VaultFolders
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -88,11 +89,25 @@ object VaultExtensionMigration {
     private const val VAULT_MANIFEST_HEADER = "DROIDVAULT-MANIFEST|2"
 
     /**
+     * Folder moves that landed but whose index rewrite has not been proven
+     * yet, persisted across launches so a collision-disambiguated rename can
+     * still be followed by the index repair after a kill.
+     */
+    private const val PENDING_MOVES = "vault_folder_moves_pending_v1"
+
+    /**
      * Printed before an area's folder listing, so a read that never ran is not
      * mistaken for an area with nothing in it. A `|` cannot appear in a backup
      * folder's name, so no folder can pass for this.
      */
     private const val AREA_CANARY = "DroidVault|area"
+
+    /**
+     * Printed between the folder listing and the `Package=` grep, so a shell
+     * that never reached the owner read cannot pass its absence for "no
+     * owners recorded".
+     */
+    private const val OWNERS_CANARY = "DroidVault|owners"
 
     /**
      * How long a read may wait for the rename.
@@ -132,7 +147,9 @@ object VaultExtensionMigration {
      */
     fun settleIfAlreadyDone(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(DONE, false)) settled.complete(Unit)
+        if (prefs.getBoolean(DONE, false) && prefs.getBoolean(FOLDERS_DONE, false)) {
+            settled.complete(Unit)
+        }
     }
 
     /**
@@ -147,6 +164,8 @@ object VaultExtensionMigration {
         try {
             migrate(context, vaultPath)
             renameFolders(context, vaultPath, force = false)
+        } catch (e: Exception) {
+            DroidVaultLogger.d("Vault", "vault migration failed: ${e.message}")
         } finally {
             // Whatever happened, the reads stop waiting: a stuck migration
             // must not hold the app's first answer.
@@ -295,29 +314,80 @@ object VaultExtensionMigration {
             DroidVaultLogger.d("Vault", "folder rename skipped: the vault path is not usable")
             return
         }
-        val planned = planFolderRenames(vaultPath)
-        val moved = if (planned.isEmpty()) emptyMap() else applyFolderRenames(vaultPath, planned)
-        // The index follows the DISK, in every launch, including one that had
-        // nothing left to rename — a pass that renamed 15 of 35 folders used to
-        // leave those 15 entries naming folders that no longer existed, and no
-        // later launch ever looked at them again.
-        if (!repairIndex(context, vaultPath)) {
+        val entries = readFolderEntries(vaultPath)
+        if (entries == null) {
+            DroidVaultLogger.w(
+                "Vault",
+                "folder rename: the backup folders could not be listed — retrying next launch"
+            )
+            return
+        }
+        val onDisk = entries.flatMap { (area, list) -> list.map { "$area/${it.name}" } }.toSet()
+        val planned = planFolderRenames(entries)
+        // Moves persisted by an earlier pass whose index rewrite was not
+        // confirmed (or whose rename failed). Kept only while either end still
+        // exists on disk: both gone means the move is long finished or moot.
+        val active = linkedMapOf<String, String>()
+        for ((from, to) in loadPending(prefs)) {
+            val sourceExists = from in onDisk
+            val destinationExists = to in onDisk
+            // Keep a move that either has not happened yet (source present,
+            // destination free) or already happened (source gone, destination
+            // present). Both present means the destination is occupied by
+            // someone else and this move must be re-planned, never applied or
+            // used to repoint the index at another app's folder.
+            if (sourceExists != destinationExists) active[from] = to
+        }
+        active.putAll(planned)
+        // Persist BEFORE touching the vault: a kill between the rename and the
+        // index rewrite must still let the next launch map the old entry paths
+        // to the collision-resolved destination.
+        savePending(prefs, active)
+        val toApply = active.filterKeys { it in onDisk }
+        val moved = if (toApply.isEmpty()) emptyMap() else applyFolderRenames(vaultPath, toApply)
+        // The index follows both this pass's moves and any persisted move whose
+        // old path is already gone (the rename landed before a crash).
+        val movesForIndex = linkedMapOf<String, String>()
+        for ((from, to) in active) {
+            if (from !in onDisk || moved.containsKey(from)) movesForIndex[from] = to
+        }
+        if (!repairIndex(context, vaultPath, movesForIndex)) {
             DroidVaultLogger.w(
                 "Vault",
                 "folder rename: the vault index could not be repaired — retrying next launch"
             )
             return
         }
-        val left = planFolderRenames(vaultPath)
-        if (left.isNotEmpty()) {
+        val leftEntries = readFolderEntries(vaultPath)
+        if (leftEntries == null) {
             DroidVaultLogger.w(
                 "Vault",
-                "folder rename incomplete: ${left.size} folder(s) still carry a name the storage " +
-                    "refuses (${left.keys.take(3).joinToString(", ")}) — " +
+                "folder rename: the backup folders could not be re-listed — retrying next launch"
+            )
+            return
+        }
+        val left = planFolderRenames(leftEntries)
+        val leftOnDisk = leftEntries
+            .flatMap { (area, list) -> list.map { "$area/${it.name}" } }
+            .toSet()
+        // Anything whose source still exists was NOT renamed; everything whose
+        // index rewrite we just confirmed is done. A move whose source is gone
+        // and whose destination exists needs no further action.
+        val pendingStillLive = active.entries
+            .filter { (from, _) -> from in leftOnDisk }
+            .associate { it.key to it.value }
+        if (left.isNotEmpty() || pendingStillLive.isNotEmpty()) {
+            savePending(prefs, pendingStillLive)
+            val unresolved = (left.keys + pendingStillLive.keys).distinct()
+            DroidVaultLogger.w(
+                "Vault",
+                "folder rename incomplete: ${unresolved.size} folder(s) still need attention " +
+                    "(${unresolved.take(3).joinToString(", ")}) — " +
                     "renamed ${moved.size} of ${planned.size}; retrying next launch"
             )
             return
         }
+        savePending(prefs, emptyMap())
         if (moved.isNotEmpty()) {
             DroidVaultLogger.i(
                 "Vault",
@@ -328,26 +398,102 @@ object VaultExtensionMigration {
     }
 
     /**
+     * Area -> folders and recorded package owners, or null if a listing could
+     * not be read (invariant 58: a failed read is not an empty vault).
+     */
+    private fun readFolderEntries(vaultPath: String): Map<String, List<VaultFolders.FolderOwner>>? {
+        val result = linkedMapOf<String, List<VaultFolders.FolderOwner>>()
+        for (area in listOf("Apps/User", "Apps/System")) {
+            val dir = "$vaultPath/$area"
+            val listed = Shell.cmd(
+                "echo ${ShellQuote.q(AREA_CANARY)}; " +
+                    "if [ -d ${ShellQuote.q(dir)} ]; then ls -1 ${ShellQuote.q(dir)} 2>/dev/null; fi; " +
+                    "echo ${ShellQuote.q(OWNERS_CANARY)}; " +
+                    "grep -H '^Package=' ${ShellQuote.q(dir)}/*/Meta.txt 2>/dev/null"
+            ).exec().out.map { it.trimEnd('\r') }
+            if (listed.firstOrNull() != AREA_CANARY) {
+                DroidVaultLogger.w("Vault", "folder rename: could not list $area")
+                return null
+            }
+            val ownersAt = listed.indexOfFirst { it == OWNERS_CANARY }
+            if (ownersAt < 0) {
+                DroidVaultLogger.w("Vault", "folder rename: could not read owners for $area")
+                return null
+            }
+            val names = listed.subList(1, ownersAt).filter { it.isNotEmpty() }
+            val owners = HashMap<String, String>()
+            val prefix = "$dir/"
+            for (line in listed.drop(ownersAt + 1)) {
+                val sep = line.lastIndexOf("/Meta.txt:")
+                if (sep <= prefix.length || !line.startsWith(prefix)) continue
+                val folder = line.substring(prefix.length, sep)
+                val pkg = line.substring(sep + "/Meta.txt:".length)
+                    .removePrefix("Package=").trim()
+                if (folder.isNotEmpty() && pkg.isNotEmpty()) owners[folder] = pkg
+            }
+            result[area] = names.map { name ->
+                VaultFolders.FolderOwner(name, owners[name] ?: "")
+            }
+        }
+        return result
+    }
+
+    /**
      * The folders that need renaming, as `old vault-relative path → new`.
      *
-     * The new name comes from this folder's CURRENT name rather than from a
-     * label read anywhere else: the name on disk is what a reader resolves, so
-     * only a name that is actually there is renamed. `safeLabel` is idempotent,
-     * which is what makes that safe — a folder named `AB DM` comes back as
-     * `AB DM` and is not touched.
+     * The new name comes from this folder's CURRENT name and package, resolved
+     * by [VaultFolders.planMoves]: portable, unique names are untouched, while
+     * non-portable names AND case-only collisions are renamed. A destination
+     * already taken is disambiguated with the package name, never overwritten.
      */
-    private fun planFolderRenames(vaultPath: String): Map<String, String> {
+    private fun planFolderRenames(
+        entries: Map<String, List<VaultFolders.FolderOwner>>
+    ): Map<String, String> {
         val moves = linkedMapOf<String, String>()
-        for (area in listOf("Apps/User", "Apps/System")) {
-            val listed = Shell.cmd("ls -1 ${ShellQuote.q("$vaultPath/$area")} 2>/dev/null").exec()
-            for (raw in listed.out) {
-                val name = raw.trim()
-                if (name.isEmpty()) continue
-                val portable = ShellQuote.safeLabel(name)
-                if (portable != name) moves["$area/$name"] = "$area/$portable"
+        for ((area, list) in entries) {
+            val planned = VaultFolders.planMoves(list)
+            for (move in planned.entries) {
+                moves["$area/${move.key}"] = "$area/${move.value}"
             }
         }
         return moves
+    }
+
+    /** Pending moves, base64-encoded so no folder character can break the format. */
+    private fun loadPending(prefs: android.content.SharedPreferences): Map<String, String> {
+        val raw = prefs.getString(PENDING_MOVES, null) ?: return emptyMap()
+        if (raw.isBlank()) return emptyMap()
+        val out = linkedMapOf<String, String>()
+        try {
+            for (line in raw.lineSequence()) {
+                if (line.isBlank()) continue
+                val parts = line.split('\t', limit = 2)
+                if (parts.size != 2) return emptyMap()
+                val decoder = java.util.Base64.getUrlDecoder()
+                out[String(decoder.decode(parts[0]), Charsets.UTF_8)] =
+                    String(decoder.decode(parts[1]), Charsets.UTF_8)
+            }
+        } catch (_: Exception) {
+            return emptyMap()
+        }
+        return out
+    }
+
+    private fun savePending(
+        prefs: android.content.SharedPreferences,
+        moves: Map<String, String>
+    ) {
+        if (moves.isEmpty()) {
+            prefs.edit { remove(PENDING_MOVES) }
+            return
+        }
+        val encoder = java.util.Base64.getUrlEncoder().withoutPadding()
+        val text = moves.entries.joinToString("\n") { (from, to) ->
+            val a = encoder.encodeToString(from.toByteArray(Charsets.UTF_8))
+            val b = encoder.encodeToString(to.toByteArray(Charsets.UTF_8))
+            "$a\t$b"
+        }
+        prefs.edit { putString(PENDING_MOVES, text) }
     }
 
     /**
@@ -393,9 +539,14 @@ object VaultExtensionMigration {
                     // The command's own status is not the answer. One rename in
                     // 35 came back non-zero while the folder HAD moved — the
                     // same session that silently dropped the tail of the old
-                    // multi-line script. Ask the vault.
-                    val stillThere = Shell.cmd("[ -e $old ] && echo HERE").exec()
-                    if (!stillThere.out.any { it.trim() == "HERE" }) {
+                    // multi-line script. Ask the vault: it is moved only when
+                    // the destination is there and the source is gone.
+                    val state = Shell.cmd(
+                        "if [ -e $new ]; then echo DEST; fi; " +
+                            "if [ -e $old ]; then echo SRC; fi"
+                    ).exec().out.map { it.trim() }
+                    val landed = "DEST" in state && "SRC" !in state
+                    if (landed) {
                         DroidVaultLogger.d(
                             "Vault",
                             "folder rename status disagreed with the vault; the rename landed: $from"
@@ -448,22 +599,35 @@ object VaultExtensionMigration {
      * directory (invariant 12). The verdict is the size that landed, not the
      * command's exit status.
      */
-    private fun repairIndex(context: Context, vaultPath: String): Boolean {
+    private fun repairIndex(
+        context: Context,
+        vaultPath: String,
+        resolvedMoves: Map<String, String>
+    ): Boolean {
         val index = "$vaultPath/vault-manifest.txt"
         val pulled = java.io.File(context.cacheDir, "droidvault_manifest_paths.txt")
         val pushed = java.io.File(context.cacheDir, "droidvault_manifest_paths.new")
         val pulledPath = ShellQuote.q(pulled.absolutePath)
         try {
+            // Absence of the index is a true answer ("never verified yet"); a
+            // failed copy is not. `rm && cat` alone exits non-zero for both, so
+            // the shell says which case it was with a canary the redirect can
+            // never forge.
             val pull = Shell.cmd(
-                "rm -f $pulledPath && cat ${ShellQuote.q(index)} > $pulledPath"
+                "rm -f $pulledPath; " +
+                    "if [ ! -e ${ShellQuote.q(index)} ]; then echo ABSENT; " +
+                    "elif cat ${ShellQuote.q(index)} > $pulledPath; then echo PULLED; " +
+                    "else echo FAILED; fi"
             ).exec()
-            if (!pull.isSuccess) return false
-            if (!pulled.exists() || pulled.length() == 0L) {
-                // A vault that has never been verified has no index yet, and
-                // there is no marker to carry.
-                DroidVaultLogger.d("Vault", "folder rename: there is no vault index to repair yet")
-                return true
+            when (pull.out.lastOrNull { it.isNotBlank() }?.trim()) {
+                "ABSENT" -> {
+                    DroidVaultLogger.d("Vault", "folder rename: there is no vault index to repair yet")
+                    return true
+                }
+                "PULLED" -> Unit
+                else -> return false
             }
+            if (!pulled.exists() || pulled.length() == 0L) return false
             val current = try {
                 pulled.readText()
             } catch (e: Exception) {
@@ -480,6 +644,17 @@ object VaultExtensionMigration {
             for (entryPath in VaultIndexPaths.entryPaths(current)) {
                 val folder = VaultIndexPaths.folderOf(entryPath) ?: continue
                 if (folder in onDisk) continue
+                // A collision-disambiguated rename has a destination that no
+                // formula can derive from the old name, so this pass's own
+                // resolution map is consulted first. Only a destination that
+                // is really on disk is followed, so a stale entry for an app
+                // that is gone stays stale rather than adopting another app's
+                // folder.
+                val resolved = resolvedMoves[folder]
+                if (resolved != null && resolved in onDisk) {
+                    moves[folder] = resolved
+                    continue
+                }
                 val portable = folder.substringBeforeLast('/') + "/" +
                     ShellQuote.safeLabel(folder.substringAfterLast('/'))
                 // Only a folder whose portable name is really there: a stale
@@ -546,12 +721,15 @@ object VaultExtensionMigration {
                     "if [ -d ${ShellQuote.q("$vaultPath/$area")} ]; then " +
                     "ls -1 ${ShellQuote.q("$vaultPath/$area")} 2>/dev/null; fi"
             ).exec()
-            val out = listed.out.map { it.trim() }
+            val out = listed.out.map { it.trimEnd('\r') }
             if (out.firstOrNull() != AREA_CANARY) {
                 DroidVaultLogger.w("Vault", "folder rename: could not list $area")
                 return null
             }
             for (name in out.drop(1)) {
+                // Only the line terminator is stripped: leading/trailing spaces
+                // are part of a legacy root-created folder name and trimming
+                // them would make the index repair disagree with the disk.
                 if (name.isNotEmpty()) names.add("$area/$name")
             }
         }

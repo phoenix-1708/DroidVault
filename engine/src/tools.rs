@@ -273,10 +273,9 @@ pub fn systemize(package: &str, label: &str, version: &str, version_code: &str) 
             if path
                 .extension()
                 .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("apk"))
+                && fs::copy(&path, target.join(entry.file_name())).is_ok()
             {
-                if fs::copy(&path, target.join(entry.file_name())).is_ok() {
-                    copied = true;
-                }
+                copied = true;
             }
         }
     }

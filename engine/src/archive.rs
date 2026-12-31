@@ -6,6 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+/// How often a running tar|zapdos pipeline is polled.
+///
+/// The old one-second sleep added a full second to every archive that had
+/// already finished, and an app backup runs several pipelines. A short poll
+/// makes completion prompt while `CancelWatch` keeps the expensive `pidof`
+/// probe at its one-second cadence (the cancel flag itself is read every poll).
+const PIPELINE_POLL: Duration = Duration::from_millis(25);
+
 /// A tree's size in KB, measured the way the recorded part sizes were.
 ///
 /// `du -sk`, deliberately, and not an apparent-size sum: the app measures
@@ -86,6 +94,7 @@ fn wait_pipeline(
     }
     let mut first_status = None;
     let mut second_status = None;
+    let mut cancel = crate::command::CancelWatch::new();
     loop {
         if first_status.is_none() {
             match first.try_wait() {
@@ -116,7 +125,7 @@ fn wait_pipeline(
         if first_status.is_some() && second_status.is_some() {
             break;
         }
-        if crate::command::cancelled() {
+        if cancel.check() {
             let _ = first.kill();
             let _ = second.kill();
             let _ = first.wait();
@@ -124,7 +133,7 @@ fn wait_pipeline(
             crate::command::forget_children(&pids);
             return Err(io::Error::other("operation cancelled"));
         }
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(PIPELINE_POLL);
     }
     crate::command::forget_children(&pids);
     Ok((
@@ -290,10 +299,7 @@ pub fn unpack(archive: &Path, destination: &Path) -> io::Result<bool> {
             return Err(error);
         }
     };
-    let (tar_ok, decoder_ok) = match wait_pipeline(&mut decoder, &mut tar, None) {
-        Ok(statuses) => statuses,
-        Err(error) => return Err(error),
-    };
+    let (tar_ok, decoder_ok) = wait_pipeline(&mut decoder, &mut tar, None)?;
     Ok(tar_ok && decoder_ok)
 }
 

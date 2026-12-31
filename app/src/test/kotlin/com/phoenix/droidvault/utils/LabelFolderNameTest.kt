@@ -160,4 +160,59 @@ class LabelFolderNameTest {
         // and "." / ".." are not names at all.
         assertFalse(ShellQuote.safeLabel("...hidden").startsWith('.'))
     }
+
+    @Test
+    fun controlCharactersNeverReachAFolderName() {
+        assertEquals("AB", ShellQuote.safeLabel("A\u0000\u0007B"))
+        assertEquals("AB", ShellQuote.safeLabel("A\u007f\u0085B"))
+        // A tab is whitespace, not garbage: it becomes a space and is trimmed.
+        assertEquals("A B", ShellQuote.safeLabel("A\tB"))
+        assertEquals("AB", ShellQuote.safeLabel("A\nB"))
+        assertEquals("AB", ShellQuote.safeLabel("A\rB"))
+    }
+
+    @Test
+    fun byteCapCountsUtf8BytesNotUtf16Units() {
+        val cjk = ShellQuote.safeLabel("字".repeat(200))
+        assertTrue(cjk.toByteArray(Charsets.UTF_8).size <= ShellQuote.MAX_FOLDER_BYTES)
+        assertTrue(cjk.length <= 128)
+        assertEquals(85, cjk.length)
+        assertEquals(cjk, ShellQuote.safeLabel(cjk))
+
+        val emoji = ShellQuote.safeLabel("😀".repeat(100))
+        assertTrue(emoji.toByteArray(Charsets.UTF_8).size <= ShellQuote.MAX_FOLDER_BYTES)
+        assertTrue(emoji.length <= 128)
+        assertTrue(emoji.codePoints().allMatch { Character.isValidCodePoint(it) })
+        // No half a surrogate pair at the cut.
+        assertFalse(Character.isHighSurrogate(emoji.last()))
+        assertEquals(emoji, ShellQuote.safeLabel(emoji))
+
+        assertEquals("abc", ShellQuote.truncateFolderComponent("abcd", 3))
+        assertEquals("a", ShellQuote.truncateFolderComponent("a😀b", 2))
+    }
+
+    @Test
+    fun everyReservedDosFormIsPrefixed() {
+        for (name in listOf("CON", "PRN", "AUX", "NUL", "COM0", "COM9", "LPT0", "LPT9")) {
+            assertEquals("_$name", ShellQuote.safeLabel(name))
+            assertEquals("_${name.lowercase()}", ShellQuote.safeLabel(name.lowercase()))
+        }
+        assertEquals("_COM¹", ShellQuote.safeLabel("COM¹"))
+        assertEquals("_LPT³.txt", ShellQuote.safeLabel("LPT³.txt"))
+        assertEquals("_CON.txt", ShellQuote.safeLabel("CON.txt"))
+        assertEquals("_CON", ShellQuote.safeLabel("CON. "))
+        // Not reserved.
+        assertEquals("COM10", ShellQuote.safeLabel("COM10"))
+        assertEquals("LPTX", ShellQuote.safeLabel("LPTX"))
+    }
+
+    @Test
+    fun prefixingAReservedNameNeverExceedsTheCap() {
+        val longReserved = "CON." + "a".repeat(300)
+        val safe = ShellQuote.safeLabel(longReserved)
+        assertTrue(safe.startsWith("_CON."))
+        assertTrue(safe.toByteArray(Charsets.UTF_8).size <= ShellQuote.MAX_FOLDER_BYTES)
+        assertTrue(safe.length <= ShellQuote.MAX_LABEL_UNITS)
+        assertEquals(safe, ShellQuote.safeLabel(safe))
+    }
 }

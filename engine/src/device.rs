@@ -52,15 +52,15 @@ pub fn backup_wifi(destination: &str) {
         Path::new("/data/misc/wifi"),
     ];
     let source = roots.iter().find(|p| p.is_dir());
-    if let Some(root) = source {
-        if let Ok(entries) = fs::read_dir(root) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with("WifiConfigStore") && name.ends_with(".xml")
-                    || name == "ipconfig.txt"
-                {
-                    copy_file(&entry.path(), &dest.join(name));
-                }
+    if let Some(root) = source
+        && let Ok(entries) = fs::read_dir(root)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("WifiConfigStore") && name.ends_with(".xml")
+                || name == "ipconfig.txt"
+            {
+                copy_file(&entry.path(), &dest.join(name));
             }
         }
     }
@@ -461,7 +461,9 @@ mod wifi_security_tests {
     /// The encoding AOSP's `WifiConfigStoreUtils.writeBitSet` produces: a hex
     /// string, one character per four bits, MSB first, base64'd.
     fn encode(bits: u32) -> String {
-        let n = ((u32::BITS as usize - bits.leading_zeros() as usize + 3) / 4).max(1);
+        let n = (u32::BITS as usize - bits.leading_zeros() as usize)
+            .div_ceil(4)
+            .max(1);
         let hex: String = (0..n)
             .rev()
             .map(|i| std::char::from_digit((bits >> (i * 4)) & 0xF, 16).unwrap())

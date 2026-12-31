@@ -73,10 +73,11 @@ pub fn is_archive_name(name: &str) -> bool {
 ///
 /// The sidecar is named after the archive it describes, so the stem has to be
 /// an archive name too: `App.vault.sha256` is one, and `notes.sha256` is not.
+#[allow(dead_code)]
 pub fn is_sidecar_name(name: &str) -> bool {
     [".sha256", ".sha256.new"].iter().any(|suffix| {
         name.strip_suffix(suffix)
-            .map(|stem| is_archive_name(stem))
+            .map(is_archive_name)
             .unwrap_or(false)
     })
 }

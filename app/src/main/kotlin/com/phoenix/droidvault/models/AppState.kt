@@ -46,6 +46,17 @@ data class AppInfo(
     val mediaSizeKb: Long = 0,
     val diskSizeKb: Long = 0,
     val versionCode: Long = 0,
+    /**
+     * The backup folder's actual name under `Apps/User|System`, when this
+     * entry comes from the vault (or was allocated for an installed app).
+     *
+     * The folder is not always `safeLabel(label)`: two apps can share a label,
+     * two labels can sanitise to one name, and Windows/exFAT fold case. Every
+     * path reader and writer must use this value rather than recomputing the
+     * name from [label] — a reader that recomputes looks in the wrong folder
+     * for a disambiguated backup. Blank falls back to `safeLabel(label)`.
+     */
+    val vaultFolder: String = "",
     val apkPath: String? = null,
     val isLaunchable: Boolean = false,
     val availableInBackup: Set<Int> = emptySet(),

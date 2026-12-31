@@ -597,6 +597,46 @@ object MigratorManager {
         return map
     }
 
+    /**
+     * Which package owns each backup folder, read from the vault's Meta.txt
+     * files in one grep.
+     *
+     * The folder name is a wire format shared by every writer and reader, and
+     * two apps can share a label or differ only by case. Knowing the recorded
+     * owner is what lets allocation reuse an app's own folder across label
+     * changes while never letting two apps share one folder. A folder with no
+     * readable `Package=` is kept with a blank owner so it is still treated as
+     * taken rather than silently adopted.
+     */
+    private fun vaultFolderOwners(currentPath: String): Map<String, List<VaultFolders.FolderOwner>> {
+        val out = mapOf(
+            "User" to mutableListOf<VaultFolders.FolderOwner>(),
+            "System" to mutableListOf()
+        )
+        try {
+            val result = Shell.cmd(
+                "grep -H '^Package=' ${ShellQuote.q("$currentPath/Apps")}/*/*/Meta.txt 2>/dev/null"
+            ).exec()
+            result.out.forEach { line ->
+                val sep = line.lastIndexOf("/Meta.txt:")
+                if (sep <= 0) return@forEach
+                val path = line.substring(0, sep)
+                val value = line.substring(sep + "/Meta.txt:".length)
+                val pkg = value.removePrefix("Package=").trim()
+                val rel = path.removePrefix("$currentPath/Apps/")
+                val pieces = rel.split('/', limit = 2)
+                if (pieces.size != 2) return@forEach
+                val area = pieces[0]
+                val folder = pieces[1]
+                if (area != "User" && area != "System") return@forEach
+                if (folder.isEmpty()) return@forEach
+                out.getValue(area).add(VaultFolders.FolderOwner(folder, pkg))
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
     @SuppressLint("SimpleDateFormat")
     suspend fun fetchAppsList(
         context: Context, currentPath: String, type: String,
@@ -696,6 +736,37 @@ object MigratorManager {
                 } else {
                     pm.getInstalledApplications(0)
                 }
+                // Resolve every app's vault folder BEFORE the parallel fetch:
+                // two apps can sanitise to the same portable name (`Foo: Bar`
+                // and `Foo - Bar`), and two can differ only by case, which
+                // Windows/exFAT cannot hold. Allocating in package order makes
+                // the disambiguated name deterministic on every launch, while
+                // any folder the package already owns is reused unchanged.
+                val folderOwners = vaultFolderOwners(currentPath)
+                val userAllocator = VaultFolders.Allocator(folderOwners["User"].orEmpty())
+                val systemAllocator = VaultFolders.Allocator(folderOwners["System"].orEmpty())
+                val labelByPkg = HashMap<String, String>()
+                val folderByPkg = HashMap<String, String>()
+                installedApps.sortedBy { it.packageName }.forEach { ai ->
+                    val isSys = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    val isInst = (ai.flags and ApplicationInfo.FLAG_INSTALLED) != 0
+                    val include = when (type) {
+                        "AllInstalled" -> isInst
+                        "System" -> isInst && isSys
+                        "User" -> isInst && !isSys
+                        "Uninstalled" -> !isInst
+                        else -> false
+                    }
+                    if (include) {
+                        val label = ai.loadLabel(pm).toString().replace("|", "").replace("\n", "").trim()
+                        val pkg = ai.packageName.replace("|", "").replace("\n", "").trim()
+                        labelByPkg.putIfAbsent(pkg, label)
+                        if (!folderByPkg.containsKey(pkg)) {
+                            val allocator = if (isSys) systemAllocator else userAllocator
+                            folderByPkg[pkg] = allocator.allocate(label, pkg)
+                        }
+                    }
+                }
                 val fetchedApps = installedApps.chunked(16).flatMap { chunk ->
                     chunk.map { app ->
                         async(Dispatchers.IO) {
@@ -711,8 +782,9 @@ object MigratorManager {
                         }
 
                         if (shouldInclude) {
-                            val label = app.loadLabel(pm).toString().replace("|", "").replace("\n", "").trim()
                             val pkg = app.packageName.replace("|", "").replace("\n", "").trim()
+                            val label = labelByPkg[pkg]
+                                ?: app.loadLabel(pm).toString().replace("|", "").replace("\n", "").trim()
                             var version = ""
                             var vCode = 0L
                             val aPath = app.sourceDir
@@ -740,10 +812,13 @@ object MigratorManager {
                             }
                             val iconPath = if (iconFile.exists()) iconFile.absolutePath else null
 
-                            // Label dirs are created from the SANITIZED label
-                            // (ShellQuote.safeLabel) — probe with the same value.
+                            // The folder the allocator picked for this app —
+                            // the same value the engine target will carry, so
+                            // availability and recorded sizes come from the
+                            // app's actual (possibly disambiguated) folder.
+                            val vaultFolder = folderByPkg[pkg] ?: ShellQuote.safeLabel(label)
                             val appDir =
-                                "$currentPath/Apps/${if (isSys) "System" else "User"}/${ShellQuote.safeLabel(label)}"
+                                "$currentPath/Apps/${if (isSys) "System" else "User"}/$vaultFolder"
                             val metaMtime = vaultFiles["$appDir/Meta.txt"] ?: 0L
                             val bTime = if (metaMtime > 0L) {
                                 sdf.format(java.util.Date(metaMtime))
@@ -799,6 +874,7 @@ object MigratorManager {
                                 mediaSizeKb = mediaSizeKb,
                                 isInstalled = isInst,
                                 versionCode = vCode,
+                                vaultFolder = vaultFolder,
                                 apkPath = aPath,
                                 isLaunchable = isLaunchable,
                                 availableInBackup = availInBackup,
@@ -927,6 +1003,11 @@ object MigratorManager {
                                 if (cacheFile.exists() && cacheFile.length() > 0) cacheFile.absolutePath else null
 
                             val appDir = basePath
+                            // The folder's actual name on disk, which is not
+                            // always safeLabel(Name): a disambiguated folder
+                            // carries the package suffix, and restore/manage
+                            // must address the folder they came from.
+                            val vaultFolder = basePath.substringAfterLast('/')
                             val metaMtime = vaultFiles["$appDir/Meta.txt"] ?: 0L
                             val bTime = if (metaMtime > 0L) {
                                 sdf.format(java.util.Date(metaMtime))
@@ -963,6 +1044,7 @@ object MigratorManager {
                                 dataSizeKb = dataSizeKb,
                                 mediaSizeKb = mediaSizeKb,
                                 versionCode = vCode,
+                                vaultFolder = vaultFolder,
                                 availableInBackup = availInBackup,
                                 // Mirrors what the engine compares the live size
                                 // against, so the Kotlin-side estimate and the
@@ -1258,7 +1340,7 @@ object MigratorManager {
                 val sysType = if (app.isSystem) "System" else "User"
                 // Label dirs are created from the SANITIZED label — probe the
                 // same value so the byte watch tracks the real artifacts.
-                val appDir = "$currentPath/Apps/$sysType/${ShellQuote.safeLabel(app.label)}"
+                val appDir = "$currentPath/Apps/$sysType/${VaultFolders.folderFor(app)}"
                 // Byte watch per part. Backup polls the growing archive outputs;
                 // RESTORE polls the extraction TARGET dirs (root-only — the
                 // tracker measures them with one batched root `du` per tick).
@@ -1461,8 +1543,8 @@ object MigratorManager {
                 }
                 val appDirs = selectedApps.map {
                     val sys = if (it.isSystem) "System" else "User"
-                    val label = ShellQuote.safeLabel(it.label)
-                    "$currentPath/Apps/$sys/$label"
+                    val folder = VaultFolders.folderFor(it)
+                    "$currentPath/Apps/$sys/$folder"
                 }
                 // Quote each path individually to avoid word-split/glob.
                 //
@@ -1532,7 +1614,7 @@ object MigratorManager {
                         -1
                     )
                     val sysType = if (app.isSystem) "System" else "User"
-                    val basePath = "$currentPath/Apps/$sysType/${ShellQuote.safeLabel(app.label)}"
+                    val basePath = "$currentPath/Apps/$sysType/${VaultFolders.folderFor(app)}"
                     val parts = mutableListOf<String>()
                     val present = mutableSetOf<Int>()
 
@@ -1564,7 +1646,7 @@ object MigratorManager {
                     }
                     if (curId) {
                         try {
-                            val metaPath = "$currentPath/Apps/$sysType/${ShellQuote.safeLabel(app.label)}/Meta.txt"
+                            val metaPath = "$currentPath/Apps/$sysType/${VaultFolders.folderFor(app)}/Meta.txt"
                             val hasAndId = Shell.cmd("grep -q '^SSAID=' ${ShellQuote.q(metaPath)} && echo YES")
                                 .exec().out.joinToString("").trim() == "YES"
                             if (hasAndId) {
@@ -1652,9 +1734,11 @@ object MigratorManager {
                 } else {
                     app.activeComponents?.sorted()?.joinToString(" ") ?: ""
                 }
-                // Label is sanitized (ShellQuote.safeLabel): it becomes a
-                // directory name AND a pipe-delimited field — a raw label with
-                // '|' would shift the engine's field parse and corrupt paths.
+                // The label field names the backup folder under Apps/User or
+                // Apps/System AND is a pipe-delimited protocol field. The
+                // resolved folder (possibly disambiguated with the package
+                // name) is used, and checked so a legacy/imported folder name
+                // cannot shift the field parse.
                 // For RESTORE the package name is read back out of Meta.txt in
                 // the archive, i.e. it is attacker-supplied, so validate it and
                 // reject any field that could break the `|`-delimited protocol
@@ -1676,7 +1760,25 @@ object MigratorManager {
                     )
                     return@joinToString ""
                 }
-                "$pkg|${ShellQuote.safeLabel(app.label)}|${ShellQuote.safeLabel(app.version)}|${app.versionCode}|$sysType|$apk|${app.appSizeKb}|${app.dataSizeKb}|${app.mediaSizeKb}|$comps"
+                val folder = VaultFolders.folderFor(app)
+                if (!VaultFolders.isProtocolSafe(folder)) {
+                    DroidVaultLogger.w(
+                        "Migrate",
+                        "skipping target whose backup folder name is unsafe: ${app.packageName}"
+                    )
+                    return@joinToString ""
+                }
+                // Display label is separate from the folder (11th field): the
+                // folder may be disambiguated with a package suffix, while
+                // progress lines and Meta.txt keep the app's own name.
+                val displayLabel = app.label
+                    .map { if (it == '\t') ' ' else it }
+                    .filterNot { it.isISOControl() }
+                    .joinToString("")
+                    .replace("|", "")
+                    .trim()
+                    .ifBlank { folder }
+                "$pkg|$folder|${ShellQuote.safeLabel(app.version)}|${app.versionCode}|$sysType|$apk|${app.appSizeKb}|${app.dataSizeKb}|${app.mediaSizeKb}|$comps|$displayLabel"
             } + "\n"
 
             val targetFile = File(context.cacheDir, "droidvault_targets.txt")
@@ -1729,7 +1831,7 @@ object MigratorManager {
                         -1
                     )
                     val sysType = if (app.isSystem) "System" else "User"
-                    val destDir = "$currentPath/Apps/$sysType/${ShellQuote.safeLabel(app.label)}"
+                    val destDir = "$currentPath/Apps/$sysType/${VaultFolders.folderFor(app)}"
                     val destIcon = File(destDir, "Icon.png")
 
                     if (destIcon.exists() && destIcon.length() > 0) return@forEachIndexed

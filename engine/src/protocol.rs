@@ -13,9 +13,13 @@ use std::time::Instant;
 /// (§4.29) — the wire format is an interface, not a detail.
 pub fn field(value: &str) -> String {
     value
-        .replace('|', "/")
-        .replace('\n', " ")
-        .replace('\r', " ")
+        .chars()
+        .map(|c| match c {
+            '|' => '/',
+            '\n' | '\r' => ' ',
+            other => other,
+        })
+        .collect()
 }
 
 pub fn info(message: &str) {
@@ -119,6 +123,7 @@ pub fn part(pkg: &str, name: &str, state: u8, reason: &str) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn app_start(
     restore: bool,
     pkg: &str,
