@@ -8,7 +8,7 @@
 
 **Snapshot:** release `4.1.0` (600002) published on 2027-01-01 from tag
 `v4.1.0` (`b9831c9`) by the GitHub Actions Release workflow, run `53117416469`
-(succeeded in 5m35s), with code baseline `bd12139` on `master`; Rust engine
+(succeeded: build job 5m35s, workflow run 5m38s), with code baseline `bd12139` on `master`; Rust engine
 crate versioned `1.0.0`. Published releases: 4.0.0 (600000), 4.0.1 (600001)
 and 4.1.0 (600002).
 
@@ -24,7 +24,7 @@ and 4.1.0 (600002).
 | `sh gradlew compileDebugKotlin` / `assembleDebug` | **BUILD SUCCESSFUL** (offline, `--no-configuration-cache`) |
 | On-device (2026-12-31) | Debug APK installed and launched on **Xiaomi POCO F6 (HyperOS, KernelSU, Android 17/API 37, `d663af57`)**; forced Device Info repack then `--verify-apps` **OK:7 CORRUPT:0** in 808 ms; full `FOR RESTORE TESTING` run (7 apps, ~700 MB) **ok=7 fail=0 skip=0** in 4 s, restore journal cleared and ownership correct; deployed engine hash matched bundled (`56b01bc65c5412b43bc4313df92b7c89`) |
 | `ConventionGuardTest` invariants | intact; strict guards made structural (not count-pinned) and mutation-checked |
-| Release workflow `v4.1.0` | **success** (run `53117416469`, 5m35s): Kotlin + Rust tests, split release APKs signed and ABI-checked, artifacts uploaded, GitHub Release published with notes from `.github/release-notes/v4.1.0.md` (tag `v4.1.0` on commit `b9831c9`) |
+| Release workflow `v4.1.0` | **success** (run `53117416469`, build job 5m35s / run 5m38s): Kotlin + Rust tests, split release APKs signed and ABI-checked, artifacts uploaded, GitHub Release published with notes from `.github/release-notes/v4.1.0.md` (tag `v4.1.0` on commit `b9831c9`) |
 
 The 2026-12-30 device pass on the same reference device also verified the debug build's launch, root grant, onboarding, dashboard, migrator and pre-restore backup switch (off and on paths), with 0 crashes in the crash buffer. Counts before this pass were 947 Kotlin + 136 Rust; the 2026-12-31 portability/speed additions brought them to 1,002 + 146.
 
@@ -290,7 +290,7 @@ tag.
 
 Published 2027-01-01 09:15:31Z: [release v4.1.0](https://github.com/phoenix-1708/DroidVault/releases/tag/v4.1.0),
 workflow run [53117416469](https://github.com/phoenix-1708/DroidVault/actions/runs/53117416469)
-succeeded in 5m35s. Assets: `arm64-v8a-release.apk` (25,380,133 bytes) and
+succeeded (build job 5m35s; run 5m38s). Assets: `arm64-v8a-release.apk` (25,380,133 bytes) and
 `armeabi-v7a-release.apk` (25,119,935 bytes), release body matches
 `.github/release-notes/v4.1.0.md`. The release APK has not been driven on the
 reference device (no adb device was attached during this release session); the

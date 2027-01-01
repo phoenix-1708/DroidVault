@@ -87,7 +87,7 @@ switches calling `MainViewModel.setFastInstallAllowed/setSsaidRestoreAllowed/set
 - Release **4.1.0 (600002)** published 2027-01-01 from tag `v4.1.0` (`b9831c9`),
   strictly above the published 4.0.1 (600001); release notes at
   `.github/release-notes/v4.1.0.md` match the published release body. Release
-  workflow run `53117416469` succeeded in 5m35s and published
+  workflow run `53117416469` succeeded (build job 5m35s, run 5m38s) and published
   `arm64-v8a-release.apk` (25,380,133 bytes) and `armeabi-v7a-release.apk`
   (25,119,935 bytes) after signing and ABI checks.
 - On-device (POCO F6, HyperOS, KernelSU, `d663af57`, debug build): installed and
