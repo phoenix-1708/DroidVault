@@ -78,15 +78,20 @@ switches calling `MainViewModel.setFastInstallAllowed/setSsaidRestoreAllowed/set
 - [ ] Coil2 (`io.coil-kt:coil-compose:2.7.0`) kept intentionally; Coil3 migration (`io.coil-kt.coil3:coil-compose:3.6.x`, `coil.compose` -> `coil3.compose`) is a separate UI-regression task.
 - [x] `libsu 6.0.0` — pinned to the tag's commit SHA (`8c3e80ffe466b89ff875471e542d77e6a1b480c5`) in `gradle/libs.versions.toml` instead of the floating tag name; JitPack resolves it identically. Remaining step for a hardened release: enable Gradle dependency verification (`gradle/verification-metadata.xml`).
 
-## Recent verified state (2026-12-31)
+## Recent verified state (2026-12-31; release cut 4.1.0 on 2027-01-01)
 - Engine crate versioned `1.0.0`; `cargo test --offline` **146 passed, 0 failed**;
   `cargo fmt --check` clean; `cargo clippy --offline --all-targets -- -D warnings` clean.
 - Kotlin suite: **1,002 `@Test`s across 95 XML suites (87 test files), 0 failed / 0 errors /
   0 skipped** with `--rerun-tasks -Pdroidvault.skipRustEngine=true`; 112 main
   Kotlin files, 87 test files, 17 Rust files; `compileDebugKotlin` + `assembleDebug` green.
+- Release cut **4.1.0 (600002)** strictly above the published 4.0.1 (600001);
+  release notes at `.github/release-notes/v4.1.0.md`; the `v4.1.0` tag builds
+  and publishes both signed APKs through the GitHub Actions Release workflow.
 - On-device (POCO F6, HyperOS, KernelSU, `d663af57`, debug build): installed and
   launched; after forcing a Device Info repack, `--verify-apps` returned
   `OK:7 CORRUPT:0` in 808 ms; a full `FOR RESTORE TESTING` restore (7 apps,
   ~700 MB) returned `ok=7 fail=0 skip=0` in 4 s with the restore journal cleared
   and ownership correct; deployed engine hash matched the bundled engine.
+  The 4.1.0 release APK itself has not been driven on device (no device attached
+  to this release session).
 - See [DEVELOPMENT-LOG.md](DEVELOPMENT-LOG.md) for the full record.

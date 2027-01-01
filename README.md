@@ -12,7 +12,7 @@
   </p>
 
   <p>
-    <a href="#-whats-new-in-401">What's new</a> ·
+    <a href="#-whats-new-in-410">What's new</a> ·
     <a href="#-screenshots">Screenshots</a> ·
     <a href="#-features">Features</a> ·
     <a href="#-architecture">Architecture</a> ·
@@ -44,48 +44,35 @@ There is **no cloud account, no telemetry, and no `INTERNET` permission at all.*
 
 ---
 
-## 🆕 What's new in 4.0.1
+## 🆕 What's new in 4.1.0
 
 The full list is in the
-[release notes](https://github.com/phoenix-1708/DroidVault/releases/tag/v4.0.1).
-The short version — 4.0.1 plus the portability and speed work on `master`
-since then:
+[release notes](https://github.com/phoenix-1708/DroidVault/releases/tag/v4.1.0).
+The short version:
 
-- **Your backup folder can be copied off the phone and put back.** Folders
-  named after apps with characters Windows and Android storage refuse — like
-  `Tachiyomi: Mangakakalot` — are renamed safely on first launch (and after a
-  vault import), without overwriting another app's folder, and the vault's
-  verified markers move with them. New folders are portable, unique even when
-  two apps share a label, and
-  reused when an app's label changes.
-- **Restoring messages is much faster.** It used to start a system command per
-  message (104 seconds for 96 rows); the provider now writes a batch in-process,
-  in about a quarter of a second for the same item. Backup and restore also
-  spend less time polling process checks and repeating metadata lookups.
-- **A slow run can be explained from its own log.** Every backup and restore
-  records how long each app and each part took, so a slow run is diagnosed from
-  what it recorded instead of guesswork.
-- **A restore can no longer destroy your only copy.** With the opt-in
-  *pre-restore backup* (Settings), a live backup of each app is taken right
-  before its restore — a failed restore leaves the previous state recoverable.
-- **The interface moves.** Press springs on every button, haptic ticks on key
+- **A restore can protect what is on the phone first.** Settings → "Back up
+  before restoring" takes a fresh backup of the same apps or device data
+  immediately before restoring over them, then restores what it just saved. It
+  is off by default; a failed or cancelled app backup stops the restore instead
+  of reading an older archive.
+- **Your backup folder can be copied off the phone and put back.** New folders
+  are portable, unique even when two apps share a label or differ only by case,
+  and reused when an app's label changes. Folder migration is interruption-safe,
+  never overwrites another app's folder, repairs the vault index from disk and
+  carries verified markers with the paths. The restore list still shows the
+  app's real name.
+- **Backups and restores are faster.** Finished archives are noticed in about a
+  quarter of a second instead of a full second, and repeated Android ID, UID
+  and system-path lookups are read once or directly.
+- **The interface moves.** Press springs on buttons, haptic ticks on key
   actions, crossfades when the theme or accent changes, animated empty states
   and progress values — with reduced motion respected.
-- **The app is no longer blue.** A muted plum accent, warm greys instead of
-  blue-tinted surfaces, and every filled action is a soft plate rather than a
-  bright slab. The button that deletes wears the error colour, so the only
-  saturated thing on a confirmation screen is the thing that destroys.
-- **The colour is yours to choose.** Settings → Theme → Accent colour opens the
-  whole Material palette — nineteen families, every shade of each, a hex field
-  — plus three contrast steps. Rendered through Google's own tonal-palette
-  engine, so every colour in it is legible.
-- **A configuration can leave out an individual app**, even when a label covers
-  it. Its dry run now shows what it *will* do, not the hundreds of apps it will
-  not touch.
-- **Restores tell the truth.** The run screen appears whenever a restore is
-  live, a restored app goes back into the launcher as soon as its own data is
-  back, and the check before a restore reads only the backups that run is about
-  to touch — 1.6 seconds instead of 85.
+- **Contacts, MMS, transfers and runs tell the truth.** Quoted-printable
+  contacts restore correctly and repeat restores skip duplicates; MMS restore
+  verifies what landed and reports partial failures; the first export no longer
+  reports 0 B free; a failed export split keeps the whole archive with a
+  warning; and a scheduled run that never started is recorded as cancelled or
+  failed.
 
 ---
 
@@ -111,7 +98,7 @@ since then:
 
 | | | |
 |:--|:--|:--|
-| [What's new](#-whats-new-in-401) | [Tech stack](#-tech-stack) | [The vault](#-the-vault) |
+| [What's new](#-whats-new-in-410) | [Tech stack](#-tech-stack) | [The vault](#-the-vault) |
 | [Overview](#-overview) | [Architecture](#-architecture) | [Safety](#-safety) |
 | [Screenshots](#-screenshots) | [Installation](#-installation) | [Contributing](#-contributing) |
 | [Status](#-status) | [Building from source](#-building-from-source) | [Credits](#-credits) · [Disclaimer](#-disclaimer) |
@@ -414,8 +401,8 @@ Push a `v*` tag and the [release workflow](.github/workflows/release.yml) builds
 signs, verifies and publishes both APKs:
 
 ```sh
-git tag v1.1.0
-git push origin v1.1.0
+git tag v4.1.0
+git push origin v4.1.0
 ```
 
 Before the first run, add the signing secrets to the repository. One-time setup

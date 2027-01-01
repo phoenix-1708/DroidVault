@@ -1043,8 +1043,41 @@ android {
         //    doing that, and the same item now takes a quarter of a second.
         //  - Every backup and restore writes down how long each app and each
         //    part took, so a slow run can be explained from its own log.
-        versionCode = 600001
-        versionName = "4.0.1"
+        // 4.1.0 (600002) — restoring can protect what is on the phone first,
+        // the interface moves, and the vault and device restores stop losing
+        // or misreporting work.
+        //  - Settings -> "Back up before restoring" takes a live backup of the
+        //    same apps or device data immediately before restoring over them
+        //    (off by default). A failed or cancelled protective backup stops
+        //    the restore instead of reading the older archive.
+        //  - Backup folders are portable and collision-free: characters
+        //    Windows and Android storage refuse are replaced, case-insensitive
+        //    clashes get a deterministic package-suffixed folder, migration
+        //    never overwrites an occupied folder, and the restore list shows
+        //    the app's real name.
+        //  - Contacts restore handles folded quoted-printable vCards and skips
+        //    cards already on the phone; MMS restore verifies headers, parts,
+        //    attachments and addresses and reports partial failures; MMS
+        //    backup reports failed picture messages.
+        //  - Backup and restore spend less time polling and repeating lookups:
+        //    25 ms archive polling with a one-second owner check, journal
+        //    locking, one SSAID decode per run, direct UID metadata and system
+        //    path derivation from the partition APK.
+        //  - UI polish and truthfulness: motion and haptics (reduced motion
+        //    respected), accurate installer/import/progress text and plurals,
+        //    no overlapping expanded rows, checked archive names, and onboarding
+        //    asks permissions once.
+        //  - Transfers: the first export no longer reports 0 B free before its
+        //    folder exists, a failed split keeps the single archive with a
+        //    warning, Replace replaces device archives, kept bytes count in
+        //    progress, and import/export take the run gate themselves.
+        //  - Trash: digest sidecars travel with quarantined device archives on
+        //    delete and undo, and the trash card refreshes immediately after
+        //    deleting the last folder.
+        //  - Scheduled runs record CANCELLED/FAILED when the engine never
+        //    started, and moving the vault folder acquires the run gate.
+        versionCode = 600002
+        versionName = "4.1.0"
     }
 
     signingConfigs {

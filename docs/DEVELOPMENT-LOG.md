@@ -6,11 +6,12 @@
 > [`STABILITY.md`](STABILITY.md); for the automation subsystem,
 > [`AUTOMATION.md`](AUTOMATION.md).
 
-**Snapshot:** code baseline `8005717` on `master`, pushed to
-`github.com/phoenix-1708/DroidVault`, with the documentation update you are
-reading committed on top of it; `versionName 4.0.1`, `versionCode 600001`,
-Rust engine crate versioned `1.0.0`. Published releases: 4.0.0 (600000) and
-4.0.1 (600001).
+**Snapshot:** release cut `4.1.0` on `master`, pushed to
+`github.com/phoenix-1708/DroidVault` from code baseline `bd12139`;
+`versionName 4.1.0`, `versionCode 600002`, Rust engine crate versioned `1.0.0`.
+Published releases before it: 4.0.0 (600000) and 4.0.1 (600001); the 4.1.0
+release is built and published by the GitHub Actions release workflow from tag
+`v4.1.0`.
 
 ---
 
@@ -253,6 +254,39 @@ engine protocol and performance changes, and test commands. Local-only
 `AGENTS.md`/`AUDIT.md` (gitignored) got the 2026-12-31 verification entry,
 extended invariant 79, new invariant 82, refreshed source map, AUDIT findings
 §2.120–§2.128 and §3 resolution log. No code changed in this docs commit.
+
+### 2.12 Release 4.1.0 (600002) — 2027-01-01
+
+The next incremental release after 4.0.1: `versionName 4.1.0`, `versionCode
+600002` (strictly above the published 4.0.1 / 600001). Release notes live at
+`.github/release-notes/v4.1.0.md`, the file the release workflow publishes
+verbatim.
+
+What is in the release, for a user coming from 4.0.1:
+
+- **Pre-restore backup** (Settings → "Back up before restoring", off by
+  default) captures a live backup of the selected apps or device data before a
+  restore; a failed or cancelled app capture stops the restore, while a failed
+  device item is named and the older archive is used (§2.116, invariant 80).
+- **Portable, collision-free vault folders** with safe migration and separate
+  display labels (§2.115, §2.120–§2.122, invariant 79).
+- **Speed pass**: 25 ms archive polling with a one-second owner check, journal
+  locking, one SSAID decode per run, direct UID metadata, and partition-derived
+  system `SysPath` (§2.123–§2.126, invariant 82).
+- **Correctness/UI fixes**: Contacts quoted-printable parsing and idempotence,
+  MMS restore verification and backup failure reporting, Wi-Fi classifier
+  cleanup (fail-closed contract pinned), transfer gate/replace/progress fixes,
+  export free-space measurement, trash sidecar travel and refresh, accurate UI
+  copy and rows, onboarding permission re-ask, vault-move gate acquisition, and
+  scheduled-run CANCELLED/FAILED verdicts.
+
+Verification before tagging: Kotlin **1,002 tests, 0 failed/errors/skipped**
+(`sh gradlew testDebugUnitTest --no-configuration-cache --rerun-tasks
+-Pdroidvault.skipRustEngine=true`); Rust **146 passed, 0 failed** plus
+`cargo fmt --check` and `cargo clippy --offline --all-targets -- -D warnings`
+clean; `sh gradlew assembleDebug --no-configuration-cache` green. The release
+APKs are built, checked and published by the `Release` workflow on the `v4.1.0`
+tag.
 
 ---
 

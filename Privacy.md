@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Last Updated:** December 30, 2026
+**Last Updated:** January 1, 2027
 
 Droid Vault is an open-source Android utility focused on local backup, restore, migration, and
 system management.

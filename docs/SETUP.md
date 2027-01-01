@@ -2,7 +2,9 @@
 
 The release workflow builds and publishes the APKs when you push a `v*` tag.
 This page covers the one-time setup it needs, and the commands for running the
-unit suites locally.
+unit suites locally. The current release is **4.1.0** (`versionCode 600002`,
+tag `v4.1.0`); its user-facing notes are in
+`.github/release-notes/v4.1.0.md`.
 
 ## Running the tests locally
 
