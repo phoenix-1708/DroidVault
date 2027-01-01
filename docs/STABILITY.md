@@ -78,15 +78,18 @@ switches calling `MainViewModel.setFastInstallAllowed/setSsaidRestoreAllowed/set
 - [ ] Coil2 (`io.coil-kt:coil-compose:2.7.0`) kept intentionally; Coil3 migration (`io.coil-kt.coil3:coil-compose:3.6.x`, `coil.compose` -> `coil3.compose`) is a separate UI-regression task.
 - [x] `libsu 6.0.0` — pinned to the tag's commit SHA (`8c3e80ffe466b89ff875471e542d77e6a1b480c5`) in `gradle/libs.versions.toml` instead of the floating tag name; JitPack resolves it identically. Remaining step for a hardened release: enable Gradle dependency verification (`gradle/verification-metadata.xml`).
 
-## Recent verified state (2026-12-31; release cut 4.1.0 on 2027-01-01)
+## Recent verified state (2026-12-31; 4.1.0 published 2027-01-01)
 - Engine crate versioned `1.0.0`; `cargo test --offline` **146 passed, 0 failed**;
   `cargo fmt --check` clean; `cargo clippy --offline --all-targets -- -D warnings` clean.
 - Kotlin suite: **1,002 `@Test`s across 95 XML suites (87 test files), 0 failed / 0 errors /
   0 skipped** with `--rerun-tasks -Pdroidvault.skipRustEngine=true`; 112 main
   Kotlin files, 87 test files, 17 Rust files; `compileDebugKotlin` + `assembleDebug` green.
-- Release cut **4.1.0 (600002)** strictly above the published 4.0.1 (600001);
-  release notes at `.github/release-notes/v4.1.0.md`; the `v4.1.0` tag builds
-  and publishes both signed APKs through the GitHub Actions Release workflow.
+- Release **4.1.0 (600002)** published 2027-01-01 from tag `v4.1.0` (`b9831c9`),
+  strictly above the published 4.0.1 (600001); release notes at
+  `.github/release-notes/v4.1.0.md` match the published release body. Release
+  workflow run `53117416469` succeeded in 5m35s and published
+  `arm64-v8a-release.apk` (25,380,133 bytes) and `armeabi-v7a-release.apk`
+  (25,119,935 bytes) after signing and ABI checks.
 - On-device (POCO F6, HyperOS, KernelSU, `d663af57`, debug build): installed and
   launched; after forcing a Device Info repack, `--verify-apps` returned
   `OK:7 CORRUPT:0` in 808 ms; a full `FOR RESTORE TESTING` restore (7 apps,
